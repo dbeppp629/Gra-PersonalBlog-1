@@ -1,0 +1,29 @@
+# 依赖包
+node_modules
+.pnp
+.pnp.js
+
+# next缓存、构建产物
+.next
+out
+
+# 日志
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# 环境变量（含密钥与访问密码）
+.env
+.env*.local
+
+# SQLite 数据库（含 TOTP 密钥与登录记录）
+/data/
+
+# 编辑器
+.idea
+.vscode
+*.swp
+*.swo
+
+# Trae 临时分享包
+.trae-html-share-packages/
