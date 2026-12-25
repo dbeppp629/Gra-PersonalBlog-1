@@ -33,6 +33,7 @@ export function ImageCropModal({ src, onApply, onClose }: ImageCropModalProps) {
   /** 裁剪框状态（相对图片显示尺寸的坐标） */
   const [box, setBox] = useState<CropBox>({ x: 40, y: 30, w: 260, h: 146 });
   /** 图片是否加载完成（加载后才能拿到显示尺寸） */
+  const [error, setError] = useState("");
   const [loaded, setLoaded] = useState(false);
   /** 拖拽状态：move 移动选区 / resize 调整大小 */
   const dragRef = useRef<{
@@ -78,7 +79,6 @@ export function ImageCropModal({ src, onApply, onClose }: ImageCropModalProps) {
       window.removeEventListener("mousemove", onMove);
       window.removeEventListener("mouseup", onUp);
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   /** 设置固定比例（传入 undefined 表示自由比例） */
@@ -113,13 +113,13 @@ export function ImageCropModal({ src, onApply, onClose }: ImageCropModalProps) {
       onApply(canvas.toDataURL("image/png"));
     } catch {
       // 跨域图片会污染 Canvas 导致导出失败
-      alert("该图片来自外部链接，浏览器安全策略不允许裁剪，请下载后再上传裁剪。");
+      setError("暂时无法裁剪。外部图片请先下载并上传到素材库。");
     }
   };
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-[var(--color-onyx)]/60 p-4">
-      <div className="w-full max-w-2xl bg-[var(--color-paper)] border-4 border-[var(--color-ink)] shadow-2xl">
+      <div className="ui-panel w-full max-w-2xl bg-[var(--color-paper)] border-4 border-[var(--color-ink)] shadow-2xl">
         {/* 头部 */}
         <div className="flex items-center justify-between px-4 py-3 border-b border-[color:var(--color-line)]">
           <h4 className="font-semibold text-sm">裁剪图片</h4>
@@ -176,6 +176,7 @@ export function ImageCropModal({ src, onApply, onClose }: ImageCropModalProps) {
           </div>
         </div>
 
+        {error && <p role="alert" className="px-4 py-2 font-bold text-danger">{error}</p>}
         {/* 底部操作：比例 + 确认 */}
         <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 border-t border-[color:var(--color-line)]">
           <div className="flex items-center gap-2 text-xs">

@@ -1,3 +1,4 @@
+import {siteProfile} from "@/lib/server/site-profile";
 /**
  * 文章 API
  * GET  /api/articles        合并后的文章列表（用户文章 + mock）
@@ -7,7 +8,7 @@ import { NextResponse } from "next/server";
 import { getMergedArticles, parsePublishAt } from "@/lib/server/articles-server";
 import { writeUserArticle } from "@/lib/server/store";
 import { requireStudio } from "@/lib/server/auth";
-import { sanitizeArticleHtml, stripHtml, makeExcerpt } from "@/lib/server/html";
+import { hasArticleBody, sanitizeArticleHtml, stripHtml, makeExcerpt } from "@/lib/server/html";
 import type { Article } from "@/lib/types";
 import { parseCover } from "@/lib/media-links";
 
@@ -36,7 +37,7 @@ export async function POST(request: Request) {
     ? body.tags.map((t: unknown) => String(t).trim()).filter(Boolean).slice(0, 6)
     : [];
 
-  if (!title || !content) {
+  if (!title || !hasArticleBody(content)) {
     return NextResponse.json({ error: "标题和正文不能为空" }, { status: 400 });
   }
 
@@ -55,7 +56,7 @@ export async function POST(request: Request) {
     content,
     tags,
     coverImage: parseCover(body?.coverImage),
-    author: { name: "Moon" },
+    author: { name: (await siteProfile()).author },
     publishedAt: (scheduledAt ?? new Date()).toISOString(),
     readingTime: Math.max(1, Math.ceil(plainText.length / 400)),
     views: 0,

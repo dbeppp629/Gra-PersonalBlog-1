@@ -3,104 +3,129 @@
 import { useEffect, useRef } from "react";
 import { usePathname } from "next/navigation";
 
-const REVEAL_SELECTOR = [
-  ".mag-feature",
-  ".mag-tile",
-  ".mag-heading",
-  ".home-profile",
-  "main article > *",
-  "main section",
-].join(",");
-
-/** 全站动效层：换页幕布、滚动进度条、滚动入场、跟随光标圈 */
 export function MotionLayer() {
   const pathname = usePathname();
   const barRef = useRef<HTMLDivElement>(null);
   const ringRef = useRef<HTMLDivElement>(null);
-  const topRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
     const bar = barRef.current;
-    const top = topRef.current;
-    const onScroll = () => {
-     const max = document.documentElement.scrollHeight - window.innerHeight;
-     const ratio = max > 0 ? Math.min(1, window.scrollY / max) : 0;
-     if (bar) bar.style.transform = `scaleX(${ratio})`;
-     if (top) {
-       top.style.setProperty("--p", `${Math.round(ratio * 360)}deg`);
-       top.dataset.show = window.scrollY > 600 ? "1" : "";
-     }
-   };
-    onScroll();
-    window.addEventListener("scroll", onScroll, { passive: true });
-    window.addEventListener("resize", onScroll);
-    return () => {
-      window.removeEventListener("scroll", onScroll);
-      window.removeEventListener("resize", onScroll);
+    let frame = 0;
+    const paint = () => {
+      frame = 0;
+      const max = document.documentElement.scrollHeight - window.innerHeight;
+      const y = Math.max(0, window.scrollY);
+      const ratio = max > 0 ? Math.min(1, y / max) : 0;
+      if (bar) bar.style.transform = `scaleX(${ratio})`;
     };
-  }, [pathname]);
+    const schedule = () => {
+      if (!frame) frame = requestAnimationFrame(paint);
+    };
+    const observer = new ResizeObserver(schedule);
+    observer.observe(document.body);
+    schedule();
+    window.addEventListener("scroll", schedule, { passive: true });
+    window.addEventListener("resize", schedule);
+    return () => {
+      observer.disconnect();
+      cancelAnimationFrame(frame);
+      window.removeEventListener("scroll", schedule);
+      window.removeEventListener("resize", schedule);
+    };
+  }, []);
 
+  // 只对首屏外的文章卡片做一次入场，内容始终可见。
   useEffect(() => {
-    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
-    const timer = window.setTimeout(() => {
-      const targets = Array.from(document.querySelectorAll<HTMLElement>(REVEAL_SELECTOR)).filter(
-        (el) => !el.parentElement?.closest(".reveal") && el.getBoundingClientRect().top > window.innerHeight * 0.6,
-      );
-      const io = new IntersectionObserver(
-        (entries) => {
-          for (const e of entries) {
-            if (!e.isIntersecting) continue;
-            e.target.classList.add("reveal-in");
-            io.unobserve(e.target);
-          }
-        },
-        { rootMargin: "0px 0px -8% 0px", threshold: 0.05 },
-      );
-      targets.forEach((el, i) => {
-        el.classList.add("reveal");
-        el.style.setProperty("--reveal-delay", `${(i % 3) * 90}ms`);
-        io.observe(el);
-      });
-      cleanup = () => io.disconnect();
-    }, 150);
-    let cleanup = () => {};
-    return () => {
-      window.clearTimeout(timer);
-      cleanup();
-    };
+    const media = matchMedia("(prefers-reduced-motion: reduce)");
+    const io = new IntersectionObserver(entries => {
+      for (const entry of entries) {
+        if (!entry.isIntersecting) continue;
+        io.unobserve(entry.target);
+        if (!media.matches && entry.boundingClientRect.top > innerHeight * .85) {
+          entry.target.animate([{ opacity: .65, translate: "0 8px" }, { opacity: 1, translate: "0 0" }],
+            { duration: 260, easing: "ease-out" });
+        }
+      }
+    });
+    document.querySelectorAll("main .mag-tile, main .mag-feature").forEach(el => io.observe(el));
+    return () => io.disconnect();
   }, [pathname]);
 
   useEffect(() => {
     const ring = ringRef.current;
     if (!ring || !window.matchMedia("(hover: hover) and (pointer: fine)").matches) return;
     if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
-    let x = -100;
-    let y = -100;
-    let cx = x;
-    let cy = y;
-    let raf = 0;
-    const tick = () => {
-      cx += (x - cx) * 0.18;
-      cy += (y - cy) * 0.18;
-      ring.style.transform = `translate3d(${cx}px, ${cy}px, 0) translate(-50%, -50%)`;
-      raf = requestAnimationFrame(tick);
-    };
-    const onMove = (e: MouseEvent) => {
-      x = e.clientX;
-      y = e.clientY;
-      ring.dataset.on = "1";
-      const hot = (e.target as Element | null)?.closest("a,button,[role=button],summary,label");
-      ring.dataset.hot = hot ? "1" : "";
-    };
+    let frame = 0;
+    let latest: MouseEvent | undefined;
+    let card: HTMLElement | null = null;
+    let moon: HTMLElement | null = null;
+    function resetCard() {
+      card?.style.removeProperty("--drift-x");
+      card?.style.removeProperty("--drift-y");
+      card = null;
+    }
+    function resetMoon() {
+      moon?.style.removeProperty("--gaze");
+      moon = null;
+    }
     const onLeave = () => {
+      cancelAnimationFrame(frame);
+      frame = 0;
+      latest = undefined;
       ring.dataset.on = "";
+      resetCard();
+      resetMoon();
     };
-    raf = requestAnimationFrame(tick);
+    const onMove = (event: MouseEvent) => {
+      latest = event;
+      if (frame) return;
+      frame = requestAnimationFrame(() => {
+        frame = 0;
+        const e = latest;
+        latest = undefined;
+        if (!e) return;
+        const el = e.target;
+        if (!(el instanceof Element)) return;
+        const { clientX: x, clientY: y } = e;
+        const next = el.closest<HTMLElement>(".mag-link");
+        const face = document.querySelector<HTMLElement>(".floating-assistant:not([hidden]) .home-profile-art, .home-profile-trigger:not([data-docked]) .home-profile-art");
+        const rect = next?.getBoundingClientRect();
+        const box = face?.getBoundingClientRect();
+        if (card !== next) resetCard();
+        card = next;
+        if (card && rect?.width && rect.height) {
+          card.style.setProperty("--drift-x", ((x - rect.left) / rect.width - .5) * 12 + "px");
+          card.style.setProperty("--drift-y", ((y - rect.top) / rect.height - .5) * 10 + "px");
+        }
+        if (moon !== face) resetMoon();
+        moon = face;
+        if (face && box) {
+          const dx = x - box.left - box.width / 2;
+          const dy = y - box.top - box.height / 2;
+          const gain = 3 / Math.max(80, Math.hypot(dx, dy));
+          face.style.setProperty("--gaze", dx * gain + "px " + dy * gain + "px");
+        }
+        const hot = el.closest("a[href],button:enabled,[role=button],summary,label");
+        const mode = el.closest("input,textarea,select,[contenteditable=true],.article-content p") ? "text"
+          : el.closest(".mag-feature-media,.mag-wide-media,.mag-tile-media") ? "cover"
+          : el.closest(".share-photo") ? "zoom"
+          : el.closest("button[aria-label^='播放']") ? "play"
+          : hot ? "action" : "idle";
+        ring.style.translate = x + "px " + y + "px";
+        const visible = mode === "text" ? "" : "1";
+        if (ring.dataset.on !== visible) ring.dataset.on = visible;
+        if (ring.dataset.mode !== mode) ring.dataset.mode = mode;
+      });
+    };
     window.addEventListener("mousemove", onMove, { passive: true });
+    window.addEventListener("scroll", onLeave, { passive: true });
+    window.addEventListener("blur", onLeave);
     document.documentElement.addEventListener("mouseleave", onLeave);
     return () => {
-      cancelAnimationFrame(raf);
+      onLeave();
       window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("scroll", onLeave);
+      window.removeEventListener("blur", onLeave);
       document.documentElement.removeEventListener("mouseleave", onLeave);
     };
   }, []);
@@ -108,17 +133,7 @@ export function MotionLayer() {
   return (
     <>
       <div ref={barRef} className="fx-progress" aria-hidden="true" />
-      <div key={pathname} className="fx-curtain" aria-hidden="true" />
       <div ref={ringRef} className="fx-ring" aria-hidden="true" />
-      <button
-        ref={topRef}
-        type="button"
-        className="fx-top"
-        aria-label="回到顶部"
-        onClick={() => window.scrollTo({ top: 0, behavior: "smooth" })}
-      >
-        <span aria-hidden="true">↑</span>
-      </button>
     </>
   );
 }

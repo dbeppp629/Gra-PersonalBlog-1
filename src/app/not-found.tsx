@@ -7,7 +7,6 @@
 "use client";
 
 import Link from "next/link";
-import { ArrowLeft, ArrowUpRight } from "lucide-react";
 
 export default function NotFound() {
   return (
@@ -33,23 +32,21 @@ export default function NotFound() {
         <div className="relative mt-8 flex flex-wrap gap-3">
           <Link
             href="/"
-            className="inline-flex items-center gap-2 rounded-full bg-[var(--color-onyx)] px-6 py-3 font-black text-[#f3efe5] transition-transform hover:-translate-y-0.5"
+            className="inline-flex items-center gap-2 rounded-full bg-[var(--color-onyx)] px-6 py-3 font-black text-mist"
           >
             返回首页
-            <ArrowUpRight className="h-5 w-5" />
           </Link>
           <Link
             href="/about"
-            className="inline-flex items-center gap-2 rounded-full border-4 border-[var(--color-onyx)] px-6 py-3 font-black text-[var(--color-onyx)] transition-transform hover:-translate-y-0.5"
+            className="inline-flex items-center gap-2 rounded-full border-4 border-[var(--color-onyx)] px-6 py-3 font-black text-[var(--color-onyx)]"
           >
             去看关于我
           </Link>
           <button
             type="button"
             onClick={() => window.history.back()}
-            className="inline-flex items-center gap-2 px-4 py-3 font-black text-[var(--color-onyx)] underline decoration-4 underline-offset-4"
+            className="inline-flex items-center gap-2 px-4 py-3 font-black text-[var(--color-onyx)] ui-text-action"
           >
-            <ArrowLeft className="h-5 w-5" />
             返回上一页
           </button>
         </div>

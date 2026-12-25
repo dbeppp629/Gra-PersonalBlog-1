@@ -24,10 +24,9 @@ export function formatDate(date: string | Date): string {
  * @param date ISO 日期字符串或 Date 对象
  * @returns 相对时间字符串
  */
-export function formatRelativeTime(date: string | Date): string {
+export function formatRelativeTime(date: string | Date, now = Date.now()): string {
   const d = typeof date === "string" ? new Date(date) : date;
-  const now = new Date();
-  const diff = now.getTime() - d.getTime();
+  const diff = now - d.getTime();
 
   const minutes = Math.floor(diff / 60000);
   const hours = Math.floor(diff / 3600000);
@@ -39,7 +38,7 @@ export function formatRelativeTime(date: string | Date): string {
   if (minutes < 60) return `${minutes} 分钟前`;
   if (hours < 24) return `${hours} 小时前`;
   if (days < 30) return `${days} 天前`;
-  if (months < 12) return `${months} 个月前`;
+  if (years < 1) return `${months} 个月前`;
   return `${years} 年前`;
 }
 
@@ -74,7 +73,11 @@ export function generateId(): string {
 export function isValidEmail(value: string): boolean {
   const email = value.trim();
   if (email.length > 254) return false;
-  return /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email);
+  const [local, domain, ...extra] = email.split("@");
+  if (!local || local.length > 64 || !domain || extra.length || !domain.includes(".")) return false;
+  return local.split(".").every(part => /^[a-zA-Z0-9!#$%&'*+/=?^_`{|}~-]+$/.test(part))
+    && domain.split(".").every(label => /^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$/.test(label))
+    && /\.[a-zA-Z][a-zA-Z0-9-]+$/.test(domain);
 }
 
 /** 转义写入 HTML 属性的动态文本，防止属性边界被截断 */
@@ -98,4 +101,10 @@ export function isSafeLinkUrl(value: string): boolean {
   } catch {
     return false;
   }
+}
+
+export function formatTime(iso: string | null): string {
+  if (!iso) return "—";
+  const date = new Date(iso);
+  return Number.isNaN(date.getTime()) ? "—" : date.toLocaleString("zh-CN", { hour12:false });
 }

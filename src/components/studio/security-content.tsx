@@ -1,5 +1,5 @@
 /**
- * 安全设置页（Client Component）
+ * 登录管理页（Client Component）
  *
  * - 启用 / 关闭 TOTP 动态验证（二维码 + 手动密钥）
  * - 查看并重新生成一次性恢复码
@@ -7,11 +7,14 @@
  * - 查看最近登录事件
  */
 "use client";
+import Image from "next/image";
 
-import { useCallback, useEffect, useState } from "react";
-import Link from "next/link";
+import { useInitialLoad } from "./use-initial-load";
+
+import { useCallback, useState } from "react";
+import { formatTime } from "@/lib/utils";
+import { StudioHeading } from "./studio-heading";
 import {
-  ArrowLeft,
   Check,
   Copy,
   KeyRound,
@@ -20,7 +23,7 @@ import {
   ShieldOff,
   Trash2,
 } from "lucide-react";
-import { ConfirmDialog } from "@/components/ui/confirm-dialog";
+import { ConfirmDialog, DialogSheet } from "@/components/ui/confirm-dialog";
 
 interface TrustedIp {
   ip: string;
@@ -53,16 +56,6 @@ interface SetupData {
   qrDataUrl: string;
 }
 
-const inputClass =
-  "w-full border-0 border-b-4 border-[var(--color-ink)] bg-[color:var(--color-line)]/20 px-4 py-3 text-lg outline-none focus:bg-[var(--color-accent)]/40 focus:border-[var(--color-primary)]";
-
-/** 统一时间展示 */
-function formatTime(iso: string | null): string {
-  if (!iso) return "—";
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return "—";
-  return date.toLocaleString("zh-CN", { hour12: false });
-}
 
 /** 登录方式文案 */
 const METHOD_LABEL: Record<LoginEvent["method"], string> = {
@@ -114,9 +107,7 @@ export function SecurityContent() {
     }
   }, []);
 
-  useEffect(() => {
-    load();
-  }, [load]);
+  useInitialLoad(load);
 
   /** 开始启用：生成待激活密钥 */
   const startSetup = async () => {
@@ -265,32 +256,17 @@ export function SecurityContent() {
   };
 
   if (!data) {
-    return (
-      <div className="py-16 text-center text-sm text-[color:var(--color-ink-soft)]/60">
-        {loadError || "加载安全设置…"}
-      </div>
-    );
+    return <div>
+      <StudioHeading title="登录管理"/>
+      {loadError ? <p role="alert">{loadError} <button className="ui-text-action font-bold" onClick={()=>void load()}>重试</button></p>
+        : <p role="status">正在加载…</p>}
+    </div>;
   }
 
   return (
     <div className="pb-16">
-      {/* 顶部标题 */}
-      <div className="flex flex-wrap items-center justify-between gap-4 mb-8">
-        <div>
-          <Link
-            href="/studio"
-            className="inline-flex items-center gap-1 text-base font-bold text-[color:var(--color-ink-soft)]/70 hover:text-[var(--color-primary)] transition-colors mb-6"
-          >
-            <ArrowLeft className="w-4 h-4" />
-            返回工作台
-          </Link>
-          <h1 className="font-display text-6xl lg:text-8xl font-black leading-none tracking-tight"><span className="marker-title">安全设置</span></h1>
-          <p className="mt-4 text-base text-[color:var(--color-ink-soft)]/70">
-            登录保护、恢复码与常用登录地址
-          </p>
-        </div>
-      </div>
-
+      <StudioHeading title="登录管理" />
+      {loadError && <p role="alert">{loadError} <button className="ui-text-action font-bold" onClick={()=>void load()}>重试</button></p>}
       {notice && (
         <p className="mb-4 text-xs text-[var(--color-primary)]" role="status">
           {notice}
@@ -303,20 +279,20 @@ export function SecurityContent() {
       )}
 
       {/* 动态验证 */}
-      <section className="border-t-[6px] border-[var(--color-ink)] pt-6 mb-14">
+      <section className="studio-sheet mb-6">
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div className="min-w-0">
-            <h2 className="font-display text-5xl font-black"><span className="marker-title">动态验证码</span></h2>
-            <p className="mt-4 text-base leading-relaxed text-[color:var(--color-ink-soft)]/70 max-w-xl">
+            <h2 className="font-display text-5xl font-black">动态验证码</h2>
+            <p className="mt-4 text-base leading-relaxed text-ink-soft max-w-xl">
               启用后，每次登录都需要密码 + 验证器上的 6 位动态码，
               兼容 Google Authenticator、Microsoft Authenticator 等应用。
             </p>
           </div>
           <span
-            className={`shrink-0 px-4 py-2 rounded-full text-sm font-black ${
+            className={`shrink-0 px-4 py-2 text-sm font-black ${
               data.totpEnabled
                 ? "bg-[var(--color-accent)] text-[var(--color-onyx)]"
-                : "bg-[var(--color-primary)] text-white"
+                : "bg-[var(--color-primary)] text-primary-contrast"
             }`}
           >
             {data.totpBroken
@@ -335,7 +311,7 @@ export function SecurityContent() {
         )}
 
         {data.totpEnabled && !setup && (
-          <div className="mt-8 bg-[var(--color-onyx)] text-[#f3efe5] p-6 sm:p-8">
+          <div className="mt-8 bg-[var(--color-onyx)] text-mist p-6 sm:p-8">
             <div className="grid grid-cols-2 gap-6">
               <div>
                 <div className="font-display text-6xl font-black leading-none text-[var(--color-accent)]">{data.recoveryCodesRemaining}</div>
@@ -350,7 +326,7 @@ export function SecurityContent() {
               <button
                 type="button"
                 onClick={() => openConfirm("recovery")}
-                className="flex items-center gap-2 px-5 py-2.5 rounded-full bg-[var(--color-accent)] text-[var(--color-onyx)] text-sm font-black transition-colors"
+                className="studio-action studio-action-primary"
               >
                 <KeyRound className="w-4 h-4" />
                 重新生成恢复码
@@ -358,7 +334,7 @@ export function SecurityContent() {
               <button
                 type="button"
                 onClick={() => openConfirm("disable")}
-                className="flex items-center gap-2 px-5 py-2.5 rounded-full bg-[var(--color-primary)] text-white text-sm font-black transition-colors"
+                className="studio-action studio-action-danger"
               >
                 <ShieldOff className="w-4 h-4" />
                 关闭动态验证
@@ -372,7 +348,7 @@ export function SecurityContent() {
             type="button"
             onClick={startSetup}
             disabled={setupLoading}
-            className="mt-5 flex items-center gap-2 px-6 py-3 rounded-full bg-[var(--color-accent)] text-[var(--color-onyx)] text-base font-black transition-colors disabled:opacity-50"
+            className="mt-5 studio-action studio-action-primary"
           >
             {setupLoading ? (
               <Loader2 className="w-4 h-4 animate-spin" />
@@ -388,7 +364,7 @@ export function SecurityContent() {
           <div className="mt-8 border-t-4 border-[var(--color-accent)] pt-6">
             <div className="flex flex-col sm:flex-row gap-6">
               {/* 二维码固定白底，保证暗色模式下也能扫描 */}
-              <img
+              <Image unoptimized
                 src={setup.qrDataUrl}
                 alt="动态验证二维码"
                 width={176}
@@ -402,11 +378,11 @@ export function SecurityContent() {
                 <code className="mt-2 block break-all text-base font-mono font-bold bg-[var(--color-accent)] text-[var(--color-onyx)] px-3 py-2">
                   {setup.secret}
                 </code>
-                <p className="mt-3 text-sm text-[color:var(--color-ink-soft)]/70 break-all">
+                <p className="mt-3 text-sm text-ink-soft break-all">
                   无法扫码时可在验证器中选择「手动输入」，或打开
                   <a
                     href={setup.otpauthUrl}
-                    className="ml-1 underline hover:text-[var(--color-primary)]"
+                    className="ml-1 ui-text-action hover:text-[var(--color-primary)]"
                   >
                     此链接
                   </a>
@@ -434,13 +410,13 @@ export function SecurityContent() {
                       inputMode="numeric"
                       autoComplete="one-time-code"
                       maxLength={6}
-                      className={inputClass}
+                      className="ui-field"
                       required
                     />
                     <button
                       type="submit"
                       disabled={enabling || enableCode.length !== 6}
-                      className="shrink-0 px-5 py-2 rounded-full bg-[var(--color-accent)] text-[var(--color-onyx)] text-sm font-black transition-colors disabled:opacity-50"
+                      className="studio-action studio-action-primary"
                     >
                       {enabling ? "启用中…" : "确认启用"}
                     </button>
@@ -454,7 +430,7 @@ export function SecurityContent() {
                     setEnableCode("");
                     setActionError("");
                   }}
-                  className="mt-4 text-base font-bold text-[color:var(--color-ink-soft)]/70 hover:text-[var(--color-primary)] transition-colors"
+                  className="mt-4 text-base font-bold text-ink-soft hover:text-[var(--color-primary)] transition-colors"
                 >
                   取消，稍后再设置
                 </button>
@@ -466,13 +442,13 @@ export function SecurityContent() {
 
       {/* 一次性恢复码 */}
       {revealedCodes && revealedCodes.length > 0 && (
-        <section className="bg-[var(--color-accent)] text-[var(--color-onyx)] p-6 sm:p-8 mb-14">
+        <section className="rounded-2xl bg-accent text-onyx p-6 sm:p-8 mb-6">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <h2 className="font-display text-4xl font-black">恢复码（仅展示这一次）</h2>
             <button
               type="button"
               onClick={copyCodes}
-              className="flex items-center gap-1.5 px-5 py-2.5 rounded-full bg-[var(--color-onyx)] text-[var(--color-accent)] text-base font-black transition-colors"
+              className="studio-action studio-action-primary"
             >
               {copied ? (
                 <Check className="w-3.5 h-3.5" />
@@ -498,7 +474,7 @@ export function SecurityContent() {
           <button
             type="button"
             onClick={() => setRevealedCodes(null)}
-            className="mt-5 text-base font-black underline"
+            className="mt-5 text-base font-black ui-text-action"
           >
             我已保存，关闭
           </button>
@@ -506,14 +482,14 @@ export function SecurityContent() {
       )}
 
       {/* 常用登录 IP */}
-      <section className="border-t-[6px] border-[var(--color-ink)] pt-6 mb-14">
-        <h2 className="font-display text-5xl font-black"><span className="marker-title">常用登录地址</span></h2>
-        <p className="mt-4 text-base text-[color:var(--color-ink-soft)]/70">
+      <section className="studio-sheet mb-6">
+        <h2 className="font-display text-5xl font-black">常用登录地址</h2>
+        <p className="mt-4 text-base text-ink-soft">
           登录成功会自动记录 IP；移除后该地址再登录会重新标记为新地址。
         </p>
 
         {data.trustedIps.length === 0 ? (
-          <p className="mt-4 text-lg text-[color:var(--color-ink-soft)]/60">
+          <p className="mt-4 text-lg text-ink-soft">
             暂无记录。
           </p>
         ) : (
@@ -527,19 +503,19 @@ export function SecurityContent() {
                   <div className="flex items-center gap-3">
                     <span className="font-display text-2xl font-black truncate">{item.ip}</span>
                     {item.ip === data.currentIp && (
-                      <span className="shrink-0 px-3 py-1 rounded-full text-sm font-black bg-[var(--color-accent)] text-[var(--color-onyx)]">
+                      <span className="shrink-0 px-3 py-1 text-sm font-black bg-[var(--color-accent)] text-[var(--color-onyx)]">
                         当前
                       </span>
                     )}
                   </div>
-                  <p className="mt-1 text-base text-[color:var(--color-ink-soft)]/70">
+                  <p className="mt-1 text-base text-ink-soft">
                     最近登录 {formatTime(item.lastSeenAt)} · 共 {item.loginCount} 次
                   </p>
                 </div>
                 <button
                   type="button"
                   onClick={() => setPendingRemoveIp(item.ip)}
-                  className="shrink-0 w-11 h-11 flex items-center justify-center rounded-full bg-[var(--color-onyx)] text-[var(--color-accent)] transition-colors"
+                  className="shrink-0 w-11 h-11 flex items-center justify-center bg-[var(--color-onyx)] text-[var(--color-accent)] transition-colors"
                   title="移除该 IP"
                 >
                   <Trash2 className="w-4 h-4" />
@@ -551,10 +527,10 @@ export function SecurityContent() {
       </section>
 
       {/* 最近登录事件 */}
-      <section className="border-t-[6px] border-[var(--color-ink)] pt-6">
-        <h2 className="font-display text-5xl font-black"><span className="marker-title">最近登录</span></h2>
+      <section className="studio-sheet">
+        <h2 className="font-display text-5xl font-black">最近登录</h2>
         {data.loginEvents.length === 0 ? (
-          <p className="mt-4 text-lg text-[color:var(--color-ink-soft)]/60">
+          <p className="mt-4 text-lg text-ink-soft">
             暂无记录。
           </p>
         ) : (
@@ -567,12 +543,12 @@ export function SecurityContent() {
                 <div className="flex items-center gap-3 min-w-0">
                   <span className="font-mono text-lg font-bold truncate">{event.ip}</span>
                   {event.isNewIp && (
-                    <span className="shrink-0 px-3 py-1 rounded-full text-sm font-black bg-[var(--color-primary)] text-white">
+                    <span className="shrink-0 px-3 py-1 text-sm font-black bg-[var(--color-primary)] text-primary-contrast">
                       新地址
                     </span>
                   )}
                 </div>
-                <div className="flex items-center gap-4 font-bold text-[color:var(--color-ink-soft)]/70">
+                <div className="flex items-center gap-4 font-bold text-ink-soft">
                   <span>{METHOD_LABEL[event.method] ?? event.method}</span>
                   <span>{formatTime(event.at)}</span>
                 </div>
@@ -580,37 +556,20 @@ export function SecurityContent() {
             ))}
           </ul>
         )}
-        <p className="mt-6 text-sm text-[color:var(--color-ink-soft)]/60">
+        <p className="mt-6 text-sm text-ink-soft">
           「记住我」的会话有效期为 {data.sessionDays} 天，可在服务端
           STUDIO_SESSION_DAYS 中调整。
         </p>
       </section>
 
       {/* 敏感操作确认弹窗 */}
-      {confirmAction && (
-        <div className="fixed inset-0 z-[100] flex items-center justify-center p-4">
-          <div
-            className="absolute inset-0 bg-[var(--color-onyx)]/40"
-            onClick={closeConfirm}
-          />
-          <form
-            onSubmit={handleConfirm}
-            role="dialog"
-            aria-modal="true"
-            aria-label={
-              confirmAction === "disable" ? "关闭动态验证" : "重新生成恢复码"
-            }
-            className="relative w-full max-w-sm rounded-2xl border border-[color:var(--color-line)] bg-[var(--color-paper)] p-6 shadow-xl"
-          >
-            <h3 className="font-bold">
-              {confirmAction === "disable" ? "关闭动态验证" : "重新生成恢复码"}
-            </h3>
-            <p className="mt-1 text-xs leading-relaxed text-[color:var(--color-ink-soft)]/70">
-              {confirmAction === "disable"
-                ? "关闭后登录只需密码，安全性会降低。请确认是本人操作。"
-                : "生成后旧恢复码将全部作废，新恢复码只展示一次。"}
-            </p>
-
+      <DialogSheet open={!!confirmAction} onCancel={closeConfirm}
+        title={confirmAction === "disable" ? "关闭动态验证" : "重新生成恢复码"}
+        description={confirmAction === "disable"
+          ? "关闭后登录只需密码，安全性会降低。请确认是本人操作。"
+          : "生成后旧恢复码将全部作废，新恢复码只展示一次。"}>
+        <form onSubmit={handleConfirm}>
+          <fieldset disabled={confirmLoading}>
             <label
               htmlFor="confirm-password"
               className="block mt-4 text-sm font-black mb-1.5"
@@ -623,7 +582,7 @@ export function SecurityContent() {
               value={confirmPassword}
               onChange={(event) => setConfirmPassword(event.target.value)}
               autoComplete="current-password"
-              className={inputClass}
+              className="ui-field"
               required
             />
 
@@ -640,7 +599,7 @@ export function SecurityContent() {
               onChange={(event) => setConfirmCode(event.target.value)}
               placeholder="6 位动态码 / XXXXX-XXXXX"
               autoComplete="one-time-code"
-              className={inputClass}
+              className="ui-field"
               required
             />
 
@@ -650,25 +609,25 @@ export function SecurityContent() {
               </p>
             )}
 
-            <div className="flex justify-end gap-2 mt-6">
+            <div className="studio-actions justify-end">
               <button
                 type="button"
                 onClick={closeConfirm}
-                className="px-5 py-2 rounded-full bg-[var(--color-onyx)] text-[#f3efe5] text-sm font-bold transition-colors"
+                className="studio-action"
               >
                 取消
               </button>
               <button
                 type="submit"
                 disabled={confirmLoading || !confirmPassword || !confirmCode}
-                className="px-5 py-2 rounded-full bg-[var(--color-primary)] text-[var(--color-primary-contrast)] text-sm font-black hover:opacity-90 transition-opacity disabled:opacity-50"
+                className="studio-action studio-action-danger"
               >
                 {confirmLoading ? "处理中…" : "确认"}
               </button>
             </div>
-          </form>
-        </div>
-      )}
+          </fieldset>
+        </form>
+      </DialogSheet>
 
       {/* 移除 IP 确认 */}
       <ConfirmDialog

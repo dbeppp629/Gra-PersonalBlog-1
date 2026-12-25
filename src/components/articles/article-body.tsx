@@ -5,11 +5,16 @@
  * - 弹窗中填写评价，携带引用文字与段落锚点提交
  */
 "use client";
+import { contentAction } from "../layout/content-tracking";
 
-import { useEffect, useRef, useState } from "react";
-import { MessageSquarePlus, Send, X } from "lucide-react";
+
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import { MessageSquarePlus, X } from "lucide-react";
 import type { Comment } from "@/lib/types";
 import { isValidEmail } from "@/lib/utils";
+import { CommentForm } from "@/components/comments/comment-form";
+import { useCommentIdentity } from "@/components/comments/comment-identity";
 import { translateText, useI18n } from "@/lib/i18n";
 
 /** 正文中可被引用的块级元素 */
@@ -18,8 +23,8 @@ const BLOCK_SELECTOR =
 
 /** 选中文字后浮动按钮的位置与引用信息 */
 interface SelectionState {
-  top: number;
-  left: number;
+  first: DOMRect;
+  last: DOMRect;
   quote: string;
   anchorId: string;
 }
@@ -29,34 +34,37 @@ interface ArticleBodyProps {
   html: string;
   /** 文章 slug */
   articleSlug: string;
-  /** 访客上次使用的昵称（自动回填） */
-  initialNickname?: string;
-  /** 访客上次填写的邮箱（自动回填） */
-  initialEmail?: string;
-  /** 当前访问者是否为博主本人（登录工作台后打开文章） */
-  isBlogger?: boolean;
 }
 
 export function ArticleBody({
   html,
   articleSlug,
-  initialNickname = "",
-  initialEmail = "",
-  isBlogger = false,
 }: ArticleBodyProps) {
+  const [outline,setOutline]=useState<string[]>([]);
+  useEffect(()=>{
+    const root=contentRef.current;
+    if(!root)return;
+    const update=()=>setOutline(Array.from(root.querySelectorAll("h2,h3"),h=>h.textContent||""));
+    const observer=new MutationObserver(update);
+    observer.observe(root,{childList:true,subtree:true,characterData:true});
+    const frame=requestAnimationFrame(update);
+    return ()=>{observer.disconnect();cancelAnimationFrame(frame)};
+  },[html]);
   const contentRef = useRef<HTMLDivElement>(null);
+  const actionRef = useRef<HTMLButtonElement>(null);
   const [selection, setSelection] = useState<SelectionState | null>(null);
   const [composerOpen, setComposerOpen] = useState(false);
   const [quote, setQuote] = useState("");
   const [anchorId, setAnchorId] = useState("");
-  const [nickname, setNickname] = useState(initialNickname);
-  const [email, setEmail] = useState(initialEmail);
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  const { nickname, email, isBlogger, remembered, notify, onPublished } = useCommentIdentity();
   const [content, setContent] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
   const [toast, setToast] = useState("");
   /** 组件加载时间，用于服务端识别瞬间提交的机器人 */
-  const renderedAtRef = useRef(Date.now());
+  const renderedAtRef = useRef(0);
+  useEffect(() => { renderedAtRef.current = Date.now(); }, []);
 
   /** 给正文块级元素分配稳定锚点，便于评论定位 */
   useEffect(() => {
@@ -102,44 +110,63 @@ export function ArticleBody({
         return;
       }
 
-      const rect = range.getBoundingClientRect();
-      if (rect.width === 0 && rect.height === 0) {
+      const lines = Array.from(range.getClientRects()).filter(r => r.width && r.height);
+      if (!lines.length) {
         setSelection(null);
         return;
       }
 
       setSelection({
-        top: Math.max(8, rect.top - 44),
-        left: Math.min(
-          window.innerWidth - 80,
-          Math.max(80, rect.left + rect.width / 2)
-        ),
+        first: lines[0],
+        last: lines[lines.length - 1],
         quote: text.slice(0, 200),
         anchorId: block.dataset.blockId,
       });
     };
 
-    const onMouseUp = () => window.setTimeout(updateSelection, 0);
-    const onTouchEnd = () => window.setTimeout(updateSelection, 0);
+    let timer: number;
+    const schedule = (event: Event) => {
+      if (event.target instanceof Node && actionRef.current?.contains(event.target)) return;
+      window.clearTimeout(timer);
+      timer = window.setTimeout(updateSelection, 0);
+    };
     const onKeyUp = (event: KeyboardEvent) => {
-      if (event.shiftKey) window.setTimeout(updateSelection, 0);
+      if (event.shiftKey) schedule(event);
     };
     const hide = () => setSelection(null);
 
     // 监听整个文档，避免在正文外松开鼠标时漏掉选择
-    document.addEventListener("mouseup", onMouseUp);
-    document.addEventListener("touchend", onTouchEnd);
+    document.addEventListener("mouseup", schedule);
+    document.addEventListener("touchend", schedule);
     document.addEventListener("keyup", onKeyUp);
     window.addEventListener("scroll", hide, true);
     window.addEventListener("resize", hide);
     return () => {
-      document.removeEventListener("mouseup", onMouseUp);
-      document.removeEventListener("touchend", onTouchEnd);
+      window.clearTimeout(timer);
+      document.removeEventListener("mouseup", schedule);
+      document.removeEventListener("touchend", schedule);
       document.removeEventListener("keyup", onKeyUp);
       window.removeEventListener("scroll", hide, true);
       window.removeEventListener("resize", hide);
     };
   }, []);
+
+  // 使用视口坐标，避开正文入场动画产生的局部定位上下文。
+  useLayoutEffect(() => {
+    const button = actionRef.current;
+    if (!button || !selection) return;
+    const { first, last } = selection;
+    const gap = 6;
+    const edge = 8;
+    const header = document.querySelector("[data-home-header]");
+    const minTop = (header?.getBoundingClientRect().bottom ?? 0) + gap;
+    const above = first.top - button.offsetHeight - gap;
+    const anchor = above >= minTop ? first : last;
+    const top = above >= minTop ? above : last.bottom + gap;
+    const left = anchor.left + (anchor.width - button.offsetWidth) / 2;
+    button.style.top = `${Math.max(minTop, Math.min(top, innerHeight - button.offsetHeight - edge))}px`;
+    button.style.left = `${Math.max(edge, Math.min(left, document.documentElement.clientWidth - button.offsetWidth - edge))}px`;
+  }, [selection]);
 
   /** 关闭评价弹窗 */
   const closeComposer = () => {
@@ -148,14 +175,12 @@ export function ArticleBody({
     setError("");
   };
 
-  /** Esc 关闭弹窗 */
   useEffect(() => {
-    if (!composerOpen) return;
-    const handler = (event: KeyboardEvent) => {
-      if (event.key === "Escape") closeComposer();
-    };
-    window.addEventListener("keydown", handler);
-    return () => window.removeEventListener("keydown", handler);
+    const dialog = dialogRef.current;
+    if (!composerOpen || !dialog) return;
+    dialog.showModal();
+    dialog.querySelector("textarea")?.focus({preventScroll:true});
+    return () => dialog.close();
   }, [composerOpen]);
 
   /** 提交段落评价 */
@@ -177,7 +202,7 @@ export function ArticleBody({
           articleSlug,
           nickname: nickname.trim(),
           content: content.trim(),
-          renderedAt: renderedAtRef.current,
+          notify, renderedAt: renderedAtRef.current,
           ...(!isBlogger ? { email: email.trim() } : {}),
           quote,
           anchorId,
@@ -190,7 +215,9 @@ export function ArticleBody({
       }
 
       if (data?.comment) {
-        window.dispatchEvent(
+        contentAction(articleSlug,"comment");
+        onPublished(data.comment, !!data.pending);
+        if (!data.pending) window.dispatchEvent(
           new CustomEvent<Comment>("moon:comment-created", {
             detail: data.comment as Comment,
           })
@@ -201,8 +228,10 @@ export function ArticleBody({
       setContent("");
       setQuote("");
       setAnchorId("");
-      setToast("段落评价已发布");
-      window.setTimeout(() => setToast(""), 2500);
+      if (remembered && isBlogger) {
+        setToast("段落评价已发布");
+        window.setTimeout(() => setToast(""), 2500);
+      }
     } catch {
       setError("网络错误，请稍后重试");
     } finally {
@@ -211,11 +240,8 @@ export function ArticleBody({
   };
 
   /** 多语言：非中文时逐个文本节点翻译，切回中文还原 */
-  const { lang, t } = useI18n();
+  const { lang } = useI18n();
   const originalsRef = useRef(new Map<Text, string>());
-  const [translateStatus, setTranslateStatus] = useState<
-    "idle" | "loading" | "failed"
-  >("idle");
 
   useEffect(() => {
     originalsRef.current = new Map();
@@ -227,7 +253,7 @@ export function ArticleBody({
     const originals = originalsRef.current;
     const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
       acceptNode: (n) =>
-        n.parentElement?.closest("pre, code, script, style") ||
+        n.parentElement?.closest('pre, code, script, style, kbd, samp, .chapter-nav, [translate="no"]') ||
         !(n as Text).data.trim()
           ? NodeFilter.FILTER_REJECT
           : NodeFilter.FILTER_ACCEPT,
@@ -242,18 +268,13 @@ export function ArticleBody({
       originals.forEach((text, node) => {
         node.data = text;
       });
-      setTranslateStatus("idle");
       return;
     }
-    setTranslateStatus("loading");
-    Promise.all(
-      [...originals.entries()].map(async ([node, text]) => {
-        const out = await translateText(lang, text);
+    originals.forEach((text, node) => {
+      node.data = text;
+      void translateText(lang, text).then(out => {
         if (!cancelled && out !== null) node.data = out;
-        return out !== null;
-      })
-    ).then((results) => {
-      if (!cancelled) setTranslateStatus(results.every(Boolean) ? "idle" : "failed");
+      });
     });
     return () => {
       cancelled = true;
@@ -261,14 +282,13 @@ export function ArticleBody({
   }, [lang, html]);
 
   return (
-    <div className="mt-8">
-      <p className="mb-3 flex items-center gap-1.5 text-xs text-[color:var(--color-ink-soft)]/50">
-        <MessageSquarePlus className="w-3.5 h-3.5" />
-        {lang === "zh" ? "选中正文中的文字，即可发表段落评价" : t("selectHint")}
-        {translateStatus === "loading" && <span> · {t("translating")}</span>}
-        {translateStatus === "failed" && <span> · {t("translateFailed")}</span>}
-      </p>
-
+    <div className="mt-6">
+      {outline.length>1 && <details className="mb-8">
+        <summary className="font-display font-black text-xl cursor-pointer"><span className="marker-title">目录</span></summary>
+        <nav aria-label="文章目录" className="grid justify-items-start mt-4 gap-3">{outline.map((title,i)=>
+          <button key={i} className="font-bold text-left motion-safe:hover:translate-x-2 transition-transform"
+            onClick={()=>contentRef.current?.querySelectorAll("h2,h3")[i]?.scrollIntoView({block:"start",behavior:matchMedia("(prefers-reduced-motion: reduce)").matches?"instant":"smooth"})}>{String(i+1).padStart(2,"0")}　{title}</button>)}</nav>
+      </details>}
       <div
         ref={contentRef}
         className="article-content"
@@ -276,8 +296,9 @@ export function ArticleBody({
       />
 
       {/* 选中文字后的浮动按钮 */}
-      {selection && !composerOpen && (
+      {selection && !composerOpen && createPortal(
         <button
+          ref={actionRef}
           type="button"
           onMouseDown={(event) => event.preventDefault()}
           onClick={() => {
@@ -287,131 +308,37 @@ export function ArticleBody({
             setComposerOpen(true);
             setSelection(null);
           }}
-          style={{ top: selection.top, left: selection.left }}
-          className="fixed z-[90] -translate-x-1/2 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[var(--color-primary)] text-[var(--color-primary-contrast)] text-xs font-semibold shadow-lg hover:bg-[var(--color-primary-hover)] transition-colors"
+          className="fixed z-[90] reaction-button reaction-submit"
         >
-          <MessageSquarePlus className="w-3.5 h-3.5" />
+          <MessageSquarePlus size={20} />
           评价这段
-        </button>
+        </button>,
+        document.body
       )}
 
       {/* 段落评价弹窗 */}
       {composerOpen && (
-        <div className="fixed inset-0 z-[100] flex items-center justify-center p-4">
-          <div
-            className="absolute inset-0 bg-[var(--color-onyx)]/40"
-            onClick={closeComposer}
-          />
-          <form
-            onSubmit={handleSubmit}
-            role="dialog"
-            aria-modal="true"
-            aria-label="发表段落评价"
-            className="relative w-full max-w-lg rounded-2xl border border-[color:var(--color-line)] bg-[var(--color-paper)] p-5 shadow-xl"
-          >
-            <div className="flex items-start justify-between gap-3 mb-4">
-              <h3 className="font-bold">评价这段内容</h3>
-              <button
-                type="button"
-                onClick={closeComposer}
-                className="p-1 rounded text-[color:var(--color-ink-soft)]/60 hover:text-[var(--color-primary)]"
-                aria-label="关闭"
-              >
-                <X className="w-4 h-4" />
+        <dialog ref={dialogRef} className="paragraph-dialog" aria-labelledby="paragraph-heading"
+          onCancel={closeComposer} onClick={event=>{if(event.target===event.currentTarget)closeComposer()}}>
+          <div className="paragraph-content">
+            <div className="discussion-bar">
+              <h2 id="paragraph-heading" className="font-display text-2xl font-black">评价这段内容</h2>
+              <button type="button" onClick={closeComposer} className="reaction-button" aria-label="关闭">
+                <X size={21} />
               </button>
             </div>
-
-            {/* 引用预览 */}
-            <div className="mb-4 border-l-2 border-[var(--color-primary)] bg-[color:var(--color-line)]/15 px-3 py-2">
-              <p className="text-xs italic leading-relaxed text-[color:var(--color-ink-soft)]/80 max-h-16 overflow-hidden">
-                “{quote}”
-              </p>
-            </div>
-
-            {isBlogger ? (
-              <div className="mb-3 flex items-center gap-2 text-sm text-[color:var(--color-ink-soft)]/70">
-                以
-                <span className="text-[10px] px-1.5 py-px rounded-sm bg-[var(--color-accent)] text-[var(--color-onyx)] font-bold">
-                  博主
-                </span>
-                身份评价
-              </div>
-            ) : (
-              <>
-                <input
-                  type="text"
-                  placeholder="你的昵称"
-                  value={nickname}
-                  onChange={(event) => setNickname(event.target.value)}
-                  maxLength={20}
-                  required
-                  className="w-full mb-3 px-4 py-2 rounded-full bg-transparent border border-[color:var(--color-line)] focus:border-primary outline-none text-sm"
-                />
-                <input
-                  type="email"
-                  placeholder="你的邮箱（接收回复通知）"
-                  value={email}
-                  onChange={(event) => setEmail(event.target.value)}
-                  maxLength={254}
-                  required
-                  className="w-full mb-1 px-4 py-2 rounded-full bg-transparent border border-[color:var(--color-line)] focus:border-primary outline-none text-sm"
-                />
-                <p className="mb-3 text-xs text-[color:var(--color-ink-soft)]/50">
-                  邮箱仅用于接收回复通知，不会公开展示
-                </p>
-              </>
-            )}
-            <textarea
-              placeholder="写下你对这段内容的想法..."
-              value={content}
-              onChange={(event) => setContent(event.target.value)}
-              maxLength={500}
-              rows={4}
-              required
-              autoFocus
-              className="w-full px-3 py-2 rounded-2xl bg-transparent border border-[color:var(--color-line)] focus:border-primary outline-none text-sm resize-none"
-            />
-            {error && (
-              <p className="mt-1 text-xs text-[var(--color-danger)]">{error}</p>
-            )}
-
-            <div className="flex items-center justify-between mt-3">
-              <span className="text-xs text-[color:var(--color-ink-soft)]/50">
-                {content.length}/500
-              </span>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={closeComposer}
-                  className="px-4 py-1.5 rounded-full border border-[color:var(--color-line)] text-xs hover:border-[var(--color-primary)] hover:text-[var(--color-primary)] transition-colors"
-                >
-                  取消
-                </button>
-                <button
-                  type="submit"
-                  disabled={
-                    submitting ||
-                    !nickname.trim() ||
-                    !content.trim() ||
-                    !quote ||
-                    (!isBlogger && !isValidEmail(email))
-                  }
-                  className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full bg-[var(--color-primary)] text-[var(--color-primary-contrast)] text-xs font-semibold hover:bg-[var(--color-primary-hover)] disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
-                >
-                  <Send className="w-3.5 h-3.5" />
-                  {submitting ? "发布中…" : "发布评价"}
-                </button>
-              </div>
-            </div>
-          </form>
-        </div>
+            <blockquote>{quote}</blockquote>
+            <CommentForm paragraph value={content} onChange={setContent} onSubmit={handleSubmit}
+              submitting={submitting} error={error} onCancel={closeComposer} />
+          </div>
+        </dialog>
       )}
 
       {/* 发布成功提示 */}
       {toast && (
         <div
           role="status"
-          className="fixed bottom-6 left-1/2 z-[110] -translate-x-1/2 rounded-full bg-[var(--color-onyx)] px-4 py-2 text-xs font-semibold text-white shadow-lg"
+          className="fixed bottom-6 left-1/2 z-[110] -translate-x-1/2 bg-onyx px-4 py-3 text-sm font-bold text-accent"
         >
           {toast}
         </div>

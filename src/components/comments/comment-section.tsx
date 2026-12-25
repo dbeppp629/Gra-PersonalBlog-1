@@ -1,57 +1,38 @@
 /**
  * 评论区组件
- * - 展示评论与回复（楼中楼，一级回复）
+ * - 展示评论与回复（多轮对话）
  * - 任何访客都可以评论或回复
  * - Client Component：包含表单交互逻辑
  */
 "use client";
+import {MessageReturn} from "@/components/layout/message-return";
+import {useRouter} from "next/navigation";
+import {CommentAuthor} from "./comment-author";
+import { ChangingCount, MotionRows } from "@/components/motion/feedback";
+import { contentAction } from "../layout/content-tracking";
 
-import { useEffect, useRef, useState } from "react";
-import { Send, Heart, CornerDownRight, Quote } from "lucide-react";
+import { useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import { MessageSquare, Pin, PinOff, Trash2, Heart, ArrowRight, Moon, ChevronDown, Quote, Reply } from "lucide-react";
 import type { Comment } from "@/lib/types";
 import { formatRelativeTime, isValidEmail } from "@/lib/utils";
-
-/** 本机已点赞的评论 id，刷新后心形仍保持点亮，且同一条只计一次 */
-const LIKED_STORAGE_KEY = "moon-comment-likes";
-
-function readLikedIds(): string[] {
-  try {
-    const raw = localStorage.getItem(LIKED_STORAGE_KEY);
-    const parsed = raw ? JSON.parse(raw) : [];
-    return Array.isArray(parsed)
-      ? parsed.filter((id): id is string => typeof id === "string")
-      : [];
-  } catch {
-    return [];
-  }
-}
-
-function rememberLikedId(id: string) {
-  const ids = new Set(readLikedIds());
-  ids.add(id);
-  localStorage.setItem(LIKED_STORAGE_KEY, JSON.stringify([...ids]));
-}
-
-function forgetLikedId(id: string) {
-  const ids = new Set(readLikedIds());
-  ids.delete(id);
-  localStorage.setItem(LIKED_STORAGE_KEY, JSON.stringify([...ids]));
-}
+import { CommentText } from "./comment-text";
+import { commentTree, discussionRows } from "@/lib/comment-tree";
+import { CommentForm } from "./comment-form";
+import { useCommentIdentity } from "./comment-identity";
 
 /**
  * 评论区组件 Props
  */
 interface CommentSectionProps {
+  inbox?:string;
+  initialPin?:string;
+  shareId?: string;
+  onCountChange?: (count: number) => void;
   /** 文章 slug */
   articleSlug: string;
   /** 初始评论列表（从 SSR 传入） */
   initialComments: Comment[];
-  /** 该访客上次使用的昵称（从 Cookie 记忆，自动回填） */
-  initialNickname?: string;
-  /** 该访客上次填写的邮箱（从 Cookie 记忆，自动回填） */
-  initialEmail?: string;
-  /** 当前访问者是否为博主本人（登录工作台后打开文章） */
-  isBlogger?: boolean;
 }
 
 /**
@@ -59,31 +40,90 @@ interface CommentSectionProps {
  * 支持游客评论与回复，无需登录
  */
 export function CommentSection({
+  inbox, initialPin="",
+  shareId,
+  onCountChange,
   articleSlug,
   initialComments,
-  initialNickname = "",
-  initialEmail = "",
-  isBlogger = false,
 }: CommentSectionProps) {
   // 本地状态管理评论列表（包含用户刚提交的评论与回复）
   const [comments, setComments] = useState<Comment[]>(initialComments);
-  const [nickname, setNickname] = useState(initialNickname);
-  const [email, setEmail] = useState(initialEmail);
+  useEffect(() => {
+    onCountChange?.(comments.length);
+  }, [comments.length, onCountChange]);
+  const { likedIds,setLikedIds,preferences,nickname,email,isBlogger,notify, onPublished } = useCommentIdentity();
+  const verify=preferences.verifiedOnly&&!preferences.confirmed&&!isBlogger;
   const [content, setContent] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
-  const [likedIds, setLikedIds] = useState<Set<string>>(new Set());
+
   const [pendingLikeIds, setPendingLikeIds] = useState<Set<string>>(new Set());
-  /** 当前展开回复框的评论 id */
+  const [failedLike,setFailedLike] = useState("");
+  const [sort, setSort] = useState<typeof preferences.sort>();
+  const [pin,setPin] = useState(initialPin);
+  const [expanded, setExpanded] = useState<Map<string, boolean>>(new Map());
+  const { rows, byId, rootById } = useMemo(
+    () => discussionRows(comments, pin, { ...preferences, sort:sort ?? preferences.sort }, expanded),
+    [comments, pin, preferences, sort, expanded]
+  );
   const [replyTo, setReplyTo] = useState<string | null>(null);
   const [replyContent, setReplyContent] = useState("");
   const [replySubmitting, setReplySubmitting] = useState(false);
   const [replyError, setReplyError] = useState<string | null>(null);
   /** 组件加载时间，用于服务端识别瞬间提交的机器人 */
-  const renderedAtRef = useRef(Date.now());
+  const renderedAtRef = useRef(0);
+  useEffect(() => { renderedAtRef.current = Date.now(); }, []);
 
+  useEffect(()=>{
+    function undo(event:Event) {
+      const c = (event as CustomEvent<Comment>).detail;
+      if (c.articleSlug!==articleSlug) return;
+      setComments(prev=>prev.some(row=>row.parentId===c.id)
+        ? prev.map(row=>row.id===c.id ? {...row,content:"此评论已撤回",nickname:"访客",quote:undefined} : row)
+        : prev.filter(row=>row.id!==c.id));
+      if (c.parentId) {
+        setReplyTo(c.parentId);
+        setReplyContent(prev=>prev ? prev+"\n"+c.content : c.content);
+      } else setContent(prev=>prev ? prev+"\n"+c.content : c.content);
+    }
+    window.addEventListener("moon:withdraw",undo);
+    return ()=>window.removeEventListener("moon:withdraw",undo);
+  },[articleSlug]);
+  const [anchor, setAnchor] = useState("");
+  const locate = useEffectEvent(() => {
+      if (!location.hash.startsWith("#comment-")) return;
+      const id = location.hash.slice("#comment-".length);
+      const root = rootById.get(id);
+      if (!root) return;
+      if (root !== id) setExpanded(prev => new Map(prev).set(root, true));
+      setAnchor(id);
+  });
   useEffect(() => {
-    setLikedIds(new Set(readLikedIds()));
+    const onHashChange = () => locate();
+    const frame = requestAnimationFrame(onHashChange);
+    window.addEventListener("hashchange", onHashChange);
+    return () => {
+      cancelAnimationFrame(frame);
+      window.removeEventListener("hashchange", onHashChange);
+    };
+  }, []);
+  useEffect(() => {
+    if (!anchor) return;
+    const target = document.getElementById("comment-" + anchor);
+    if (!target) return;
+    target.scrollIntoView({block:"center"});
+    target.classList.add("moon-anchor-highlight");
+    const timer = setTimeout(() => target.classList.remove("moon-anchor-highlight"), 2200);
+    return () => { clearTimeout(timer); target.classList.remove("moon-anchor-highlight"); };
+  }, [anchor]);
+  const [clock, setClock] = useState<number | null>(null);
+  useEffect(() => {
+    const init = requestAnimationFrame(() => {
+
+      setClock(Date.now());
+    });
+    const interval = window.setInterval(() => setClock(Date.now()), 60000);
+    return () => { cancelAnimationFrame(init); window.clearInterval(interval); };
   }, []);
 
   /** 接收正文中刚发布的段落评价，实时插入评论列表 */
@@ -108,7 +148,7 @@ export function CommentSection({
       `[data-block-id="${CSS.escape(anchorId)}"]`
     );
     if (!block) return;
-    block.scrollIntoView({ behavior: "smooth", block: "center" });
+    block.scrollIntoView({ behavior: "auto", block: "center" });
     block.classList.add("moon-anchor-highlight");
     window.setTimeout(
       () => block.classList.remove("moon-anchor-highlight"),
@@ -132,10 +172,10 @@ export function CommentSection({
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          articleSlug,
+          ...(shareId ? { shareId } : { articleSlug }),
           nickname: nickname.trim(),
           content: text.trim(),
-          renderedAt: renderedAtRef.current,
+          notify, renderedAt: renderedAtRef.current,
           ...(!isBlogger ? { email: email.trim() } : {}),
           ...(parentId ? { parentId } : {}),
         }),
@@ -146,7 +186,13 @@ export function CommentSection({
         return typeof data?.error === "string" ? data.error : "发送失败，请重试";
       }
       if (data?.comment) {
-        setComments((prev) => [data.comment as Comment, ...prev]);
+        if (parentId && !data.pending) {
+          const root = rootById.get(parentId) ?? parentId;
+          setExpanded(prev => new Map(prev).set(root, true));
+        }
+        contentAction(shareId?"share:"+shareId:articleSlug,"comment");
+        onPublished(data.comment, !!data.pending);
+        if (!data.pending) setComments((prev) => [data.comment as Comment, ...prev]);
       }
       return null;
     } catch {
@@ -188,6 +234,7 @@ export function CommentSection({
   const handleLike = async (commentId: string) => {
     if (pendingLikeIds.has(commentId)) return;
 
+    setFailedLike("");
     const already = likedIds.has(commentId);
     const delta = already ? -1 : +1;
 
@@ -200,14 +247,12 @@ export function CommentSection({
     );
     // 本地状态立即翻转（让心形先变空心/实心）
     if (already) {
-      forgetLikedId(commentId);
       setLikedIds((prev) => {
         const next = new Set(prev);
         next.delete(commentId);
         return next;
       });
     } else {
-      rememberLikedId(commentId);
       setLikedIds((prev) => new Set(prev).add(commentId));
     }
 
@@ -215,26 +260,27 @@ export function CommentSection({
       const res = await fetch("/api/comments/like", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ id: commentId, delta }),
+        body: JSON.stringify({ id: commentId, delta, shareId }),
       });
       if (!res.ok) throw new Error("like failed");
 
       const data = await res.json();
       const likes = typeof data?.likes === "number" ? data.likes : null;
       if (likes !== null) {
+        if(delta>0)contentAction(shareId?"share:"+shareId:articleSlug,"like");
         setComments((prev) =>
           prev.map((c) =>
             c.id === commentId
               ? {
                   ...c,
-                  // +1 场景取 max（乐观 -0 vs 服务端 +1）；-1 场景取 min（乐观 +0 vs 服务端 -1）
-                  likes: delta > 0 ? Math.max(c.likes, likes) : Math.min(c.likes, likes),
+                  likes,
                 }
               : c
           )
         );
       }
     } catch {
+      setFailedLike(commentId);
       // 回滚：赞数还原
       setComments((prev) =>
         prev.map((c) =>
@@ -243,10 +289,8 @@ export function CommentSection({
       );
       // 回滚本地状态
       if (already) {
-        rememberLikedId(commentId);
         setLikedIds((prev) => new Set(prev).add(commentId));
       } else {
-        forgetLikedId(commentId);
         setLikedIds((prev) => {
           const next = new Set(prev);
           next.delete(commentId);
@@ -262,298 +306,190 @@ export function CommentSection({
     }
   };
 
-  /** 顶层评论：没有父评论，或父评论已不存在 */
-  const topLevel = comments.filter(
-    (c) => !c.parentId || !comments.some((p) => p.id === c.parentId)
-  );
+  const router=useRouter();
+  const [deleting,setDeleting]=useState("");
+  const [busy,setBusy]=useState(false);
+  const [error,setError]=useState("");
+  async function moderate(id:string,action:"pin"|"unpin"|"delete"){
+    if(busy||!isBlogger)return;
+    setBusy(true);
+    setError("");
+    try{
+      const path="/api/comments/manage";
+      const res=action==="delete"
+        ?await fetch(path+"?id="+encodeURIComponent(id),{method:"DELETE"})
+        :await fetch(path,{method:"PATCH",body:JSON.stringify({id,action})});
+      if(!res.ok)throw Error();
+      if(action==="delete"){
+        const removed=new Set([id]);
+        for(const {comment} of commentTree(comments,new Set()).rows){
+          if(comment.parentId&&removed.has(comment.parentId))removed.add(comment.id);
+        }
+        setComments(prev=>prev.filter(c=>!removed.has(c.id)));
+        if(replyTo&&removed.has(replyTo))setReplyTo(null);
+        if(removed.has(pin))setPin("");
+        setDeleting("");
+      }else setPin(action==="pin"?id:"");
+      router.refresh();
+    }catch{setError(id);}
+    finally{setBusy(false);}
+  }
+  const renderComment = ({ comment, depth, direct, total, hidden }: typeof rows[number]) => {
+    const isReply = depth > 0;
+    const parent = comment.parentId ? byId.get(comment.parentId) : undefined;
+    const author=comment.isAuthor || comment.nickname==="博主";
+    const pinned=pin===comment.id;
+    const identity=<>
+      <span className="comment-avatar" aria-hidden="true">
+        {author?<Moon size={isReply?15:19} fill="currentColor"/>:Array.from(comment.nickname)[0]?.toUpperCase()}
+      </span>
+      <strong>{author?"博主":comment.nickname}</strong>
+    </>;
+    return (
+    <div key={comment.id} id={`comment-${comment.id}`} tabIndex={-1}
+      className={isReply?"comment-entry is-response":"comment-entry"}
+      data-author={author||undefined} data-pinned={pinned||undefined}>
+      <div className="comment-line">
+        {isBlogger&&!author&&comment.content!=="此评论已撤回"
+          ? <CommentAuthor id={comment.id}>{identity}</CommentAuthor>
+          : <div className="comment-person">{identity}</div>}
+        {parent&&<button type="button" className="comment-target" title={"查看 "+parent.nickname+" 的留言"}
+          onClick={()=>{
+            const target=document.getElementById("comment-"+parent.id);
+            target?.focus({preventScroll:true});
+            target?.scrollIntoView({block:"center"});
+          }}>
+          <ArrowRight size={13} aria-hidden="true"/><span>{parent.nickname}</span>
+        </button>}
+        <time dateTime={comment.createdAt}>
+          {clock===null?comment.createdAt.slice(0,10):formatRelativeTime(comment.createdAt,clock)}
+        </time>
+        {pinned&&<span className="comment-pin"><Pin size={14} fill="currentColor"/>置顶</span>}
+        {isBlogger&&<div className="comment-admin">
+          {!comment.parentId&&comment.content!=="此评论已撤回"&&
+            <button type="button" aria-label={pinned?"取消置顶":"置顶"} title={pinned?"取消置顶":"置顶"}
+              disabled={busy} onClick={()=>moderate(comment.id,pinned?"unpin":"pin")}>
+              {pinned?<PinOff size={18}/>:<Pin size={18}/>}<span>{pinned?"取消置顶":"置顶"}</span>
+            </button>}
+          <button type="button" className="comment-delete" aria-label="删除评论" title="删除评论"
+            disabled={busy} aria-expanded={deleting===comment.id}
+            onClick={()=>setDeleting(deleting===comment.id?"":comment.id)}><Trash2 size={18}/><span>删除</span></button>
+        </div>}
+      </div>
+      {isBlogger&&deleting===comment.id&&<div className="comment-confirm">
+        <span>将此评论{direct?"及下级回复":""}移入回收站？</span>
+        <button type="button" disabled={busy} onClick={()=>setDeleting("")}>取消</button>
+        <button type="button" className="text-danger" disabled={busy} onClick={()=>moderate(comment.id,"delete")}>确认删除</button>
+      </div>}
+      {error===comment.id&&<span role="alert">操作失败，请刷新后检查登录状态</span>}
 
-  /** 某条评论下的回复，按时间正序（对话顺序） */
-  const repliesOf = (id: string) =>
-    comments
-      .filter((c) => c.parentId === id)
-      .sort(
-        (a, b) =>
-          new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime()
-      );
-
-  /** 单条评论渲染（顶层与回复共用） */
-  const renderComment = (comment: Comment, isReply = false) => (
-    <div key={comment.id} id={`comment-${comment.id}`} className={isReply ? "py-4" : "py-7"}>
-      <div className="flex items-center gap-3 mb-2">
-        {/* 头像：墨黑圆盘 + 酸黄首字母 */}
-        <div
-          className={`${
-            isReply ? "w-8 h-8 text-sm" : "w-11 h-11 text-xl"
-          } rounded-full bg-[var(--color-onyx)] flex items-center justify-center text-[var(--color-accent)] font-display font-black flex-shrink-0`}
-        >
-          {comment.nickname.charAt(0).toUpperCase()}
-        </div>
-        <div className="flex-1 min-w-0">
-          {comment.isAuthor || comment.nickname === "博主" ? (
-            <span className="inline-block text-[11px] px-1.5 py-px rounded-sm bg-[var(--color-accent)] text-[var(--color-onyx)] font-bold">
-              博主
-            </span>
-          ) : (
-            <span className="font-semibold text-sm">{comment.nickname}</span>
-          )}
-          <div className="text-xs text-[color:var(--color-ink-soft)]/70">
-            {formatRelativeTime(comment.createdAt)}
-          </div>
-        </div>
-
-        {/* 点赞 */}
-        <button
-          type="button"
-          onClick={() => handleLike(comment.id)}
-          disabled={likedIds.has(comment.id) || pendingLikeIds.has(comment.id)}
-          aria-pressed={likedIds.has(comment.id)}
-          className={`flex items-center gap-1 px-2 py-1 rounded text-xs transition-colors disabled:cursor-default ${
-            likedIds.has(comment.id)
-              ? "text-[var(--color-primary)]"
-              : "text-[color:var(--color-ink-soft)]/70 hover:text-[var(--color-primary)] disabled:opacity-60"
-          }`}
-        >
-          <Heart
-            className="w-3.5 h-3.5"
-            fill={likedIds.has(comment.id) ? "currentColor" : "none"}
-          />
-          {comment.likes}
+      {comment.quote&&<button type="button" className="comment-quote" onClick={()=>focusAnchor(comment.anchorId)}
+        disabled={!comment.anchorId} title={comment.anchorId?"定位到原文段落":comment.quote}>
+        <Quote size={14} aria-hidden="true"/><span className="line-clamp-2">{comment.quote}</span>
+      </button>}
+      <CommentText content={comment.content} lines={preferences.foldLines}/>
+      <div className="comment-tools">
+        <button type="button" onClick={()=>handleLike(comment.id)} disabled={pendingLikeIds.has(comment.id)}
+          aria-label={`${likedIds.has(comment.id)?"取消点赞":"点赞"}，已有 ${comment.likes} 个赞`}
+          aria-pressed={likedIds.has(comment.id)}>
+          <Heart size={19} aria-hidden="true" fill={likedIds.has(comment.id)?"currentColor":"none"}/>
+          点赞{comment.likes>0 && <ChangingCount value={comment.likes}/>}
         </button>
-
-        {/* 回复按钮：仅顶层评论可回复（一级回复） */}
-        {!isReply && (
-          <button
-            type="button"
-            onClick={() => {
-              setReplyTo((cur) => (cur === comment.id ? null : comment.id));
-              setReplyContent("");
-              setReplyError(null);
-            }}
-            className="flex items-center gap-1 px-2 py-1 rounded text-xs text-[color:var(--color-ink-soft)]/70 hover:text-[var(--color-primary)] transition-colors"
-          >
-            <CornerDownRight className="w-3.5 h-3.5" />
-            回复
-          </button>
-        )}
+        {!verify&&<button type="button" aria-expanded={replyTo===comment.id}
+          onClick={()=>{
+            setReplyTo(cur=>cur===comment.id?null:comment.id);
+            setReplyContent("");
+            setReplyError(null);
+          }}>
+          <Reply size={19} aria-hidden="true"/>{replyTo===comment.id?"取消回复":"回复"}
+        </button>}
+        {total > 0 && <button type="button" className="branch-toggle" aria-expanded={!hidden}
+          onClick={() => setExpanded(prev => new Map(prev).set(comment.id, hidden > 0))}>
+          {hidden ? (hidden === total ? "展开 " : "展开剩余 ") + hidden + " 条回复" : "收起回复"}
+          <ChevronDown size={17} aria-hidden="true"/>
+        </button>}
       </div>
 
-      {/* 段落引用：点击定位到原文 */}
-      {comment.quote && (
-        <div className={isReply ? "pl-10" : "pl-12"}>
-          <button
-            type="button"
-            onClick={() => focusAnchor(comment.anchorId)}
-            disabled={!comment.anchorId}
-            title={comment.anchorId ? "定位到原文段落" : comment.quote}
-            className={`flex w-full items-start gap-2 mb-2 border-l-2 border-[var(--color-accent-dark)] bg-[color:var(--color-line)]/10 px-3 py-2 text-left text-xs italic leading-relaxed text-[color:var(--color-ink-soft)]/75 transition-colors ${
-              comment.anchorId
-                ? "hover:border-[var(--color-primary)] hover:text-[var(--color-ink)] cursor-pointer"
-                : "cursor-default"
-            }`}
-          >
-            <Quote className="mt-0.5 w-3 h-3 shrink-0" />
-            <span className="max-h-12 overflow-hidden">“{comment.quote}”</span>
-          </button>
-        </div>
-      )}
-
-      <p
-        className={`text-base leading-relaxed whitespace-pre-wrap ${
-          isReply ? "pl-11" : "pl-14"
-        }`}
-      >
-        {comment.content}
-      </p>
-
-      {/* 回复表单 */}
-      {!isReply && replyTo === comment.id && (
-        <form
-          onSubmit={(e) => handleReplySubmit(e, comment.id)}
-          className="mt-3 ml-12"
-        >
-          {isBlogger ? (
-            <div className="mb-3 flex items-center gap-2 font-display text-lg font-black leading-none">
-              以
-              <span className="rounded-full bg-[var(--color-accent)] px-3 py-1 text-[var(--color-onyx)]">
-                博主
-              </span>
-              身份回复
-            </div>
-          ) : (
-            <div className="mb-2 flex flex-wrap items-center gap-2">
-              <input
-                type="text"
-                placeholder="你的昵称"
-                value={nickname}
-                onChange={(e) => setNickname(e.target.value)}
-                maxLength={20}
-                required
-                className="w-40 px-4 py-1.5 rounded-full bg-transparent border border-[color:var(--color-line)] focus:border-primary outline-none text-sm"
-              />
-              <input
-                type="email"
-                placeholder="你的邮箱（接收回复通知）"
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                maxLength={254}
-                required
-                className="w-56 px-4 py-1.5 rounded-full bg-transparent border border-[color:var(--color-line)] focus:border-primary outline-none text-sm"
-              />
-              <span className="text-xs text-[color:var(--color-ink-soft)]/50">
-                邮箱仅用于接收回复通知
-              </span>
-            </div>
-          )}
-          <textarea
-            placeholder={`回复 ${comment.nickname}...`}
-            value={replyContent}
-            onChange={(e) => setReplyContent(e.target.value)}
-            maxLength={500}
-            rows={3}
-            required
-            className="w-full px-3 py-2 rounded-2xl bg-transparent border border-[color:var(--color-line)] focus:border-primary outline-none text-sm resize-none"
-          />
-          {replyError && (
-            <p className="text-xs text-[var(--color-danger)] mt-1">{replyError}</p>
-          )}
-          <div className="flex items-center justify-between mt-2">
-            <span className="text-xs text-[color:var(--color-ink-soft)]/50">
-              {replyContent.length}/500
-            </span>
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => {
-                  setReplyTo(null);
-                  setReplyContent("");
-                  setReplyError(null);
-                }}
-                className="px-4 py-1.5 rounded-full border border-[color:var(--color-line)] text-xs hover:border-[var(--color-primary)] hover:text-[var(--color-primary)] transition-colors"
-              >
-                取消
-              </button>
-              <button
-                type="submit"
-                disabled={
-                  replySubmitting ||
-                  !nickname.trim() ||
-                  !replyContent.trim() ||
-                  (!isBlogger && !isValidEmail(email))
-                }
-                className="flex items-center gap-1.5 px-4 py-1.5 rounded-full bg-primary text-[var(--color-primary-contrast)] text-xs hover:bg-primary-dark disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
-              >
-                <Send className="w-3.5 h-3.5" />
-                {replySubmitting ? "发送中..." : "发送回复"}
-              </button>
-            </div>
-          </div>
-        </form>
-      )}
-
-      {/* 回复列表：缩进 + 竖线，与顶层评论区分 */}
-      {!isReply && repliesOf(comment.id).length > 0 && (
-        <div className="mt-3 ml-4 pl-5 border-l-4 border-[var(--color-accent)]">
-          {repliesOf(comment.id).map((reply) => renderComment(reply, true))}
-        </div>
+      {failedLike===comment.id && <p role="alert">点赞未能保存，请重试。</p>}
+      {!verify && replyTo === comment.id && (
+        <CommentForm replyTo={comment.nickname} value={replyContent} onChange={setReplyContent}
+          onSubmit={e=>handleReplySubmit(e,comment.id)} error={replyError} submitting={replySubmitting}
+          onCancel={()=>{ setReplyTo(null); setReplyContent(""); setReplyError(null); }} />
       )}
     </div>
-  );
+    );
+  };
 
   return (
     <section
       id="comments"
-      className="mt-20 pt-10 border-t-[6px] border-[var(--color-ink)]"
+      className={shareId ? "discussion-compact" : "discussion-full"}
     >
-      <h2 className="mb-10 flex items-end gap-4 font-display text-6xl font-black leading-none tracking-tight lg:text-8xl">
-        <span className="marker-title">评论</span>
-        <span className="mb-1 flex h-12 min-w-12 items-center justify-center rounded-full bg-[var(--color-primary)] px-3 text-2xl font-black leading-none text-white lg:h-16 lg:min-w-16 lg:text-3xl">
-          {comments.length}
-        </span>
-      </h2>
-
-      {/* 评论表单：墨黑海报块 */}
-      <form onSubmit={handleSubmit} className="comment-form mb-10 rounded-[2rem] bg-[#0d0d12] p-6 text-[#f3efe5] lg:p-9">
-        <div className="mb-3">
-          {isBlogger ? (
-            <div className="flex flex-wrap items-center gap-3 font-display text-2xl font-black leading-none lg:text-4xl">
-              以
-              <span className="rounded-full bg-[var(--color-accent)] px-4 py-1.5 text-[var(--color-onyx)]">
-                博主
-              </span>
-              身份评论
-            </div>
-          ) : (
-            <>
-              <div className="grid gap-2 sm:grid-cols-2">
-                <input
-                  type="text"
-                  placeholder="你的昵称"
-                  value={nickname}
-                  onChange={(e) => setNickname(e.target.value)}
-                  maxLength={20}
-                  className="w-full px-4 py-2 rounded-full bg-transparent border-2 border-[#f3efe5]/25 text-[#f3efe5] placeholder:text-[#f3efe5]/40 focus:border-[var(--color-accent)] outline-none text-sm"
-                  required
-                />
-                <input
-                  type="email"
-                  placeholder="你的邮箱（接收回复通知）"
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  maxLength={254}
-                  className="w-full px-4 py-2 rounded-full bg-transparent border-2 border-[#f3efe5]/25 text-[#f3efe5] placeholder:text-[#f3efe5]/40 focus:border-[var(--color-accent)] outline-none text-sm"
-                  required
-                />
-              </div>
-              <p className="mt-1.5 text-xs text-[#f3efe5]/50">
-                邮箱仅用于接收回复通知，不会公开展示
-              </p>
-            </>
+      {inbox&&<div className="sticky top-16 z-10 mb-4 w-fit"><MessageReturn inbox={inbox}/></div>}
+      {!shareId && <ParagraphMarkers key={articleSlug} comments={comments} />}
+      <div className="interaction-heading">
+        <h2>评论<span className="studio-count">{comments.length}</span></h2>
+        {rows.some((row,index)=>index>0&&row.depth===0) && <div className="comment-order" role="group" aria-label="评论排序">
+          {([["newest","最新"],["oldest","最早"],["likes","最多赞"]] as const).map(([key,label])=>
+            <button type="button" key={key} aria-pressed={(sort ?? preferences.sort)===key} onClick={()=>setSort(key)}>{label}</button>
           )}
-        </div>
-        <div className="mb-3">
-          <textarea
-            placeholder="写下你的想法...（任何人都可以评论）"
-            value={content}
-            onChange={(e) => setContent(e.target.value)}
-            maxLength={500}
-            rows={4}
-            className="w-full px-4 py-3 rounded-2xl bg-transparent border-2 border-[#f3efe5]/25 text-[#f3efe5] placeholder:text-[#f3efe5]/40 focus:border-[var(--color-accent)] outline-none text-sm resize-none"
-            required
-          />
-        </div>
-        {formError && (
-          <p className="mb-2 text-xs text-[var(--color-danger)]" role="alert">
-            {formError}
-          </p>
-        )}
-        <div className="flex items-center justify-between">
-          <span className="text-xs text-[#f3efe5]/50">{content.length}/500</span>
-          <button
-            type="submit"
-            disabled={
-              submitting ||
-              !nickname.trim() ||
-              !content.trim() ||
-              (!isBlogger && !isValidEmail(email))
-            }
-            className="flex items-center gap-2 rounded-full bg-[var(--color-accent)] px-7 py-3 text-base font-black text-[var(--color-onyx)] hover:bg-[var(--color-primary)] hover:text-white disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
-          >
-            <Send className="w-4 h-4" />
-            {submitting ? "发送中..." : "发表评论"}
-          </button>
-        </div>
-      </form>
+        </div>}
+      </div>
+      <CommentForm value={content} onChange={setContent} onSubmit={handleSubmit} submitting={submitting} error={formError}/>
 
-      {/* 评论列表（无卡片：细线分隔） */}
-      <div>
-        {topLevel.length === 0 ? (
-          <p className="py-10 font-display text-3xl font-black text-[color:var(--color-ink)]/30 lg:text-5xl">
+      <MotionRows className="discussion-rows" revision={JSON.stringify([replyTo, rows.map(({comment}) => comment.id)])}>
+        {rows.length === 0 ? (
+          <p className="py-4 text-base font-medium text-ink-soft">
             还没有评论，快来抢沙发吧！
           </p>
         ) : (
-          topLevel.map((comment) => renderComment(comment))
+          rows.map(renderComment)
         )}
-      </div>
+      </MotionRows>
     </section>
   );
+}
+
+
+function ParagraphMarkers({ comments }: { comments: Comment[] }) {
+  const [blocks, setBlocks] = useState<Map<string, Element>>();
+  useEffect(() => {
+    // 正文在挂载后分配段落锚点，下一帧再读取。
+    const frame = requestAnimationFrame(() => {
+      const anchors = new Map<string, Element>();
+      document.querySelectorAll<HTMLElement>(".article-content [data-block-id]").forEach(block => {
+        const target = block.matches("table") ? block.querySelector("td,th") : block;
+        if (target) anchors.set(block.dataset.blockId!, target);
+      });
+      setBlocks(anchors);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, []);
+
+  if (!blocks) return null;
+  const groups = new Map<string, Comment[]>();
+  for (const comment of comments) {
+    if (!comment.anchorId || !comment.quote || comment.content === "此评论已撤回") continue;
+    const group = groups.get(comment.anchorId);
+    if (group) group.push(comment);
+    else groups.set(comment.anchorId, [comment]);
+  }
+
+  return Array.from(groups, ([anchor, group]) => {
+    const block = blocks.get(anchor);
+    if (!block) return null;
+    const label = "查看本段 " + group.length + " 条评价";
+    return createPortal(
+      <button type="button" className="paragraph-marker" title={label} aria-label={label}
+        data-count={group.length} onClick={() => {
+          const target = document.getElementById("comment-" + group[0].id);
+          if (!target) return;
+          target.focus({ preventScroll: true });
+          target.scrollIntoView({ block: "center", behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth" });
+        }}>
+        <MessageSquare aria-hidden="true" size={18} strokeWidth={2.5} />
+      </button>,
+      block, anchor
+    );
+  });
 }

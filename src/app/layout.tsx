@@ -1,3 +1,5 @@
+import {PlayerProvider} from "@/components/media/player";
+import {siteProfile} from "@/lib/server/site-profile";
 /**
  * 根布局组件
  *
@@ -9,33 +11,30 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { cookies } from "next/headers";
+import { readAppMeta } from "@/lib/server/store";
 import { LanguageProvider } from "@/lib/i18n";
 import { LANG_COOKIE, isLang, type Lang } from "@/lib/i18n-languages";
 import "./globals.css";
+import "./edition.css";
 import "./home.css";
 import "./motion.css";
+import "./workspace.css";
+import "./interactions.css";
 import { ThemeProvider } from "@/app/theme-provider";
-import { SiteHeader } from "@/components/layout/site-header";
 import { MotionLayer } from "@/components/motion/motion-layer";
 import { MainShell } from "@/components/layout/main-shell";
-import { getMergedArticles, getUnreadCommentCount } from "@/lib/server/articles-server";
+import { AssistantProvider } from "@/components/layout/assistant-launcher";
+import { getMergedArticles } from "@/lib/server/articles-server";
 import { isStudioAuthenticated } from "@/lib/server/auth";
 import { formatDate } from "@/lib/utils";
 
 // 侧边栏数据来自 fs JSON（用户可新建文章），布局需要动态渲染
 export const dynamic = "force-dynamic";
 
-export const metadata: Metadata = {
-  title: {
-    default: "Moon 的个人博客",
-    template: "%s — Moon 的个人博客",
-  },
-  description:
-    "一个分享前端技术、全栈实践和生活随笔的个人博客。",
-  keywords: ["博客", "Next.js", "React", "TypeScript", "前端", "全栈"],
-  authors: [{ name: "Moon" }],
-  creator: "Moon",
-};
+export async function generateMetadata():Promise<Metadata>{
+  const {title,description,author}=await siteProfile();
+  return {title:{default:title,template:"%s — "+title},description,authors:[{name:author}],creator:author};
+}
 
 export default async function RootLayout({
   children,
@@ -43,6 +42,7 @@ export default async function RootLayout({
   children: React.ReactNode;
 }>) {
   // 侧边栏数据：博主登录后可在时间轴看到定时文章
+  const profile=await siteProfile();
   const merged = await getMergedArticles(await isStudioAuthenticated());
   const sidebarArticles = merged.map((a) => ({
     slug: a.slug,
@@ -55,13 +55,11 @@ export default async function RootLayout({
   const sidebarTags = Array.from(
     new Set(merged.flatMap((a) => a.tags))
   );
-  // 工作台消息角标：未读评论数（不含博主自己的回复）
-  const studioUnreadCount = await getUnreadCommentCount();
   const langCookie = (await cookies()).get(LANG_COOKIE)?.value;
   const initialLang: Lang = isLang(langCookie) ? langCookie : "zh";
 
   return (
-    <html lang={initialLang === "zh" ? "zh-CN" : initialLang} suppressHydrationWarning>
+    <html data-scroll-behavior="smooth" lang={initialLang === "zh" ? "zh-CN" : initialLang} suppressHydrationWarning>
       <head>
         {/* eslint-disable-next-line @next/next/no-page-custom-font */}
         <link
@@ -70,7 +68,7 @@ export default async function RootLayout({
         />
       </head>
       <body>
-        <LanguageProvider initialLang={initialLang}>
+        <LanguageProvider initialLang={initialLang} about={await readAppMeta("sidebar_about")}>
         <ThemeProvider
           attribute="class"
           defaultTheme="light"
@@ -79,17 +77,14 @@ export default async function RootLayout({
         >
           <div className="min-h-screen flex flex-col">
             <MotionLayer />
-            {/* 顶部亮色块 banner */}
-            <SiteHeader
-              sidebarArticles={sidebarArticles}
-              sidebarTags={sidebarTags}
-              studioUnreadCount={studioUnreadCount}
-            />
-
-            {/* 主体：居中；工作台/预览页隐藏右侧边栏，新建文章页展示（见 MainShell） */}
-            <MainShell sidebarArticles={sidebarArticles} sidebarTags={sidebarTags}>
-              {children}
-            </MainShell>
+            <PlayerProvider><AssistantProvider>
+              <MainShell
+                sidebarArticles={sidebarArticles}
+                sidebarTags={sidebarTags}
+              >
+                {children}
+              </MainShell>
+            </AssistantProvider></PlayerProvider>
 
             {/* 页脚：巨型字标 */}
             <footer className="site-footer">
@@ -98,9 +93,8 @@ export default async function RootLayout({
                 <Link href="/">文章</Link>
                 <Link href="/about">关于我</Link>
                 <Link href="/studio">工作台</Link>
-                <a href="#top">回到顶部 ↑</a>
               </nav>
-              <p>© {new Date().getFullYear()} Moon · Next.js + TailwindCSS</p>
+              <p>© {new Date().getFullYear()} {profile.author} {profile.footer && "· "+profile.footer} {profile.contact && <a href={"mailto:"+profile.contact}>{profile.contact}</a>}</p>
             </footer>
           </div>
         </ThemeProvider>

@@ -1,53 +1,44 @@
+import {mailOrigin} from "@/lib/server/mail";
+import {rules,pinnedComment,hasPublishedComment} from "@/lib/server/interaction";
 /**
  * 评论 API
  * GET  /api/comments?slug=xxx   取某篇文章的全部评论（内置示例 + 访客提交）
  * POST /api/comments            访客发表评论 { articleSlug, nickname, email, content }
  */
-import { NextResponse } from "next/server";
-import {
-  appendUserComment,
-  readCommentEmail,
-  upsertVisitor,
-} from "@/lib/server/store";
+import { NextRequest, NextResponse } from "next/server";
+import { session } from "@/lib/server/guest";
+import { publishComment, withdraw, type Submission } from "@/lib/server/discussion";
+import { getDb } from "@/lib/server/db";
 import {
   getCommentsForArticle,
   getMergedArticleBySlug,
 } from "@/lib/server/articles-server";
 import { isStudioAuthenticated } from "@/lib/server/auth";
-import { sendReplyNotification } from "@/lib/server/mail";
+
 import { checkComment } from "@/lib/server/spam-guard";
 import { getClientIp } from "@/lib/server/request-ip";
-import { generateId, isValidEmail } from "@/lib/utils";
+import { isValidEmail } from "@/lib/utils";
 import type { Comment } from "@/lib/types";
-
-/** 匿名访客标识 Cookie（长期保留，换昵称也能识别为同一访客） */
-const VISITOR_COOKIE = "moon_visitor";
-
-/** 从请求 Cookie 中读取匿名访客 ID */
-function readVisitorCookie(request: Request): string | null {
-  const header = request.headers.get("cookie");
-  if (!header) return null;
-  for (const part of header.split(";")) {
-    const [key, ...rest] = part.trim().split("=");
-    if (key === VISITOR_COOKIE) return decodeURIComponent(rest.join("="));
-  }
-  return null;
-}
+import { findShare, shareComments, shareReplyTarget } from "@/lib/server/shares";
 
 /** GET：按 slug 取评论列表（最新在前） */
 export async function GET(request: Request) {
-  const slug = new URL(request.url).searchParams.get("slug");
+  const params = new URL(request.url).searchParams;
+  const shareId = params.get("shareId");
+  if (shareId) return NextResponse.json({ pin:pinnedComment("share:"+shareId), comments: shareComments(shareId) });
+  const slug = params.get("slug");
   if (!slug) {
     return NextResponse.json({ error: "缺少文章 slug" }, { status: 400 });
   }
-  return NextResponse.json({ comments: await getCommentsForArticle(slug) });
+  return NextResponse.json({ pin:pinnedComment(slug), comments: await getCommentsForArticle(slug) });
 }
 
-/** POST：发表评论（任何访客都可评论，无需登录） */
-export async function POST(request: Request) {
+/** POST：访客填写昵称与邮箱后即可发表评论。 */
+export async function POST(request: NextRequest) {
   const body = await request.json().catch(() => null);
+  const shareId = typeof body?.shareId === "string" ? body.shareId.trim() : "";
   if (
-    typeof body?.articleSlug !== "string" ||
+    (!shareId && typeof body?.articleSlug !== "string") ||
     typeof body?.nickname !== "string" ||
     typeof body?.content !== "string"
   ) {
@@ -57,15 +48,15 @@ export async function POST(request: Request) {
     );
   }
 
-  const articleSlug = body.articleSlug.trim();
+  const articleSlug = shareId ? "share:" + shareId : body.articleSlug.trim();
   // 博主已登录时强制使用博主昵称，并标记为作者评论（访客无法伪造标识）
   const isAuthor = await isStudioAuthenticated();
-  const nickname = isAuthor ? "博主" : body.nickname.trim().slice(0, 20);
-  const content = body.content.trim().slice(0, 500);
-  const email =
-    !isAuthor && typeof body?.email === "string"
-      ? body.email.trim().slice(0, 254)
-      : "";
+  const policy=rules();
+  const nickname = isAuthor ? "博主" : body.nickname.trim();
+  const content = body.content.trim();
+  if (isAuthor && content.length > policy.maxLength)
+    return NextResponse.json({ error: "留言不能超过 " + policy.maxLength + " 字" }, { status: 400 });
+  const email = !isAuthor && typeof body.email === "string" ? body.email.trim().toLowerCase() : "";
   const parentId =
     typeof body?.parentId === "string" ? body.parentId.trim() : "";
   const quote =
@@ -88,16 +79,17 @@ export async function POST(request: Request) {
     );
   }
 
-  const article = await getMergedArticleBySlug(articleSlug);
-  if (!article) {
+  const share = shareId ? findShare(shareId) : undefined;
+  const article = shareId ? undefined : await getMergedArticleBySlug(articleSlug);
+  if (!article && !share) {
     return NextResponse.json({ error: "文章不存在" }, { status: 404 });
   }
 
   // 回复的父评论必须存在且属于同一篇文章
-  let parentComment: Comment | undefined;
+  let parentComment: { nickname: string; content: string; email?: string | null } | undefined;
   if (parentId) {
-    const comments = await getCommentsForArticle(articleSlug);
-    parentComment = comments.find((comment) => comment.id === parentId);
+    parentComment = shareId ? shareReplyTarget(shareId, parentId)
+      : (await getCommentsForArticle(articleSlug)).find(comment => comment.id === parentId);
     if (!parentComment) {
       return NextResponse.json(
         { error: "要回复的评论不存在" },
@@ -107,28 +99,37 @@ export async function POST(request: Request) {
   }
 
   // 垃圾评论防护（博主本人不受限）
-  const existingVisitorId = readVisitorCookie(request);
-  const visitorId = existingVisitorId ?? generateId();
+  const guest = session(request);
+  const db = getDb();
+  if (!isAuthor && db.prepare("SELECT 1 FROM confirmed_readers WHERE visitorId=? AND email<>?").get(guest.id,email))
+    return NextResponse.json({error:"请先切换访客身份"},{status:409});
+  if (!isAuthor && db.prepare("SELECT 1 FROM reader_blocks WHERE visitor=? AND untilTime>?").get(guest.id,Date.now()))
+    return NextResponse.json({error:"暂时无法留言"},{status:429});
+  let pending = false;
   if (!isAuthor) {
     const verdict = checkComment({
+      policy,
+      confirmed: !!db.prepare("SELECT 1 FROM confirmed_readers WHERE visitorId=? AND email=?").get(guest.id,email),
+      first: policy.moderation === "first" && !hasPublishedComment(guest.id),
       ip: getClientIp(request),
-      visitorId,
+      visitorId: guest.id,
       nickname,
       content,
       honeypot: body?.website,
       renderedAt: body?.renderedAt,
     });
     if (!verdict.ok) {
-      return NextResponse.json({ error: verdict.error }, { status: 429 });
+      return NextResponse.json({ error: verdict.error }, { status: verdict.status ?? 429 });
     }
+    pending = !!verdict.pending;
   }
 
   const comment: Comment = {
-    id: generateId(),
+    id: crypto.randomUUID(),
     articleSlug,
     ...(parentId ? { parentId } : {}),
-    ...(quote ? { quote } : {}),
-    ...(anchorId ? { anchorId } : {}),
+    ...(!shareId && quote ? { quote } : {}),
+    ...(!shareId && anchorId ? { anchorId } : {}),
     nickname,
     ...(isAuthor ? { isAuthor: true } : {}),
     content,
@@ -136,41 +137,19 @@ export async function POST(request: Request) {
     likes: 0,
   };
 
-  // 匿名访客标识已在上方解析
-
-  await appendUserComment(comment, visitorId, email);
-  // 记住该访客最近使用的昵称与邮箱（博主评论不参与访客信息记忆）
-  if (!isAuthor) await upsertVisitor(visitorId, nickname, email);
-
-  // 回复通知：给被回复评论的作者发邮件（自己回复自己不通知）
-  if (parentComment) {
-    const targetEmail = await readCommentEmail(parentComment.id);
-    if (targetEmail && targetEmail.toLowerCase() !== email.toLowerCase()) {
-      const origin =
-        process.env.SITE_URL?.trim().replace(/\/$/, "") ??
-        new URL(request.url).origin;
-      await sendReplyNotification({
-        to: targetEmail,
-        toNickname: parentComment.nickname,
-        replierNickname: nickname,
-        isAuthorReply: Boolean(isAuthor),
-        articleTitle: article.title,
-        articleUrl: `${origin}/articles/${encodeURIComponent(articleSlug)}#comments`,
-        replyContent: content,
-        originalContent: parentComment.content,
-      });
-    }
+  const submission:Submission = { comment, shareId, visitor:guest.id, email, notify:body.notify!==false };
+  if (pending) {
+    db.prepare("INSERT INTO comment_review VALUES(?,?,?,?)").run(comment.id,guest.id,JSON.stringify(submission),Date.now());
+    return guest.attach(NextResponse.json({ pending:true, comment }));
   }
+  await publishComment(submission,mailOrigin());
+  const response = NextResponse.json({ ok:true,comment });
+  return isAuthor ? response : guest.attach(response);
+}
 
-  const response = NextResponse.json({ ok: true, comment });
-  if (!existingVisitorId) {
-    response.cookies.set(VISITOR_COOKIE, visitorId, {
-      httpOnly: true,
-      sameSite: "lax",
-      secure: process.env.NODE_ENV === "production",
-      path: "/",
-      maxAge: 60 * 60 * 24 * 365,
-    });
-  }
-  return response;
+export async function DELETE(request:NextRequest) {
+  const id = request.nextUrl.searchParams.get("id");
+  if (!id || !withdraw(id,session(request).id,request.nextUrl.searchParams.has("share")))
+    return NextResponse.json({error:"已超过撤回时间或身份不匹配"},{status:409});
+  return NextResponse.json({ok:true});
 }

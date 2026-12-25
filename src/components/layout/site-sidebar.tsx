@@ -2,10 +2,11 @@
  * 站点侧边栏 —— 杂志风
  *
  * 无卡片，只用细标题 + 简洁分隔
- * 三个区块：搜索、标签、最新文章（时间轴）、博主介绍
+ * 前台展示标签、时间轴和简介，编辑器保留文章搜索
  */
-import { useId } from "react";
-import { T } from "@/lib/i18n";
+import { useEffect, useRef } from "react";
+import { usePathname } from "next/navigation";
+import { SidebarAbout, T } from "@/lib/i18n";
 import { AssistantLauncher } from "./assistant-launcher";
 import { ScrollTimeline } from "./scroll-timeline";
 import { SidebarSearch } from "./sidebar-search";
@@ -32,7 +33,19 @@ export function SiteSidebar({
   showAbout?: boolean;
   showHomeIntro?: boolean;
 }) {
-  const orbitMaskId = useId();
+  const articlePage = usePathname() !== "/about";
+  const tools = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const panel = tools.current;
+    if (!panel || !panel.closest("main aside")) return;
+    const observer = new ResizeObserver(() => {
+      const timeline = panel.querySelector<HTMLElement>(".tl-index");
+      panel.style.setProperty("--sidebar-height", panel.offsetHeight + "px");
+      panel.style.setProperty("--sidebar-rest", (panel.offsetHeight - (timeline?.offsetHeight ?? 0)) + "px");
+    });
+    observer.observe(panel);
+    return () => observer.disconnect();
+  }, []);
   // 静态回退数据：文章详情页等没有卡片列表的页面使用（全量，保证任意文章都能在时间轴定位）
   const latest = articles.map((a) => ({
     slug: a.slug,
@@ -41,54 +54,19 @@ export function SiteSidebar({
   }));
 
   return (
-    <div className={showHomeIntro ? "space-y-8" : "lg:sticky lg:top-10 space-y-8"}>
+    <>
       {showHomeIntro && (
-        <section className="home-profile">
-          <AssistantLauncher>
-          <div className="home-profile-art" aria-hidden="true">
-            <svg viewBox="0 0 240 240" fill="none">
-              <defs>
-                <clipPath id={`${orbitMaskId}-back`}>
-                  <rect x="-16" y="-16" width="272" height="136" />
-                </clipPath>
-                <mask id={orbitMaskId} maskUnits="userSpaceOnUse" x="-16" y="-16" width="272" height="272">
-                  <rect x="-16" y="-16" width="272" height="272" fill="white" />
-                  <g clipPath={`url(#${orbitMaskId}-back)`}>
-                    <circle cx="120" cy="120" r="66" fill="black" />
-                  </g>
-                </mask>
-              </defs>
-              <circle cx="120" cy="120" r="101" stroke="currentColor" strokeWidth="1" strokeDasharray="3 7" opacity=".42" />
-              <ellipse cx="120" cy="120" rx="109" ry="30" stroke="currentColor" strokeWidth="2.2" transform="rotate(-25 120 120)" opacity=".9" />
-              <circle cx="120" cy="120" r="66" fill="currentColor" opacity=".14" />
-              <path d="M144 59a66 66 0 1 0 38 102 58 58 0 0 1-38-102Z" transform="translate(-8.013 -3.034)" fill="#d7dee2" />
-              <g className="home-sky-stars" stroke="#ffe59a" strokeWidth="2" strokeLinecap="round">
-                <path d="M52 59v16m-8-8h16" />
-                <path d="M184 156v18m-9-9h18" />
-                <path d="M179 54v10m-5-5h10" />
-                <circle cx="49" cy="166" r="3" fill="#ffe59a" stroke="none" />
-                <circle cx="200" cy="93" r="2" fill="#ffe59a" stroke="none" />
-              </g>
-              <g transform="rotate(-25 120 120)" fill="#ffe59a" mask={`url(#${orbitMaskId})`}>
-                <path className="home-orbit-moving" d="M0 -8 2 -2 8 0 2 2 0 8 -2 2 -8 0 -2 -2Z">
-                  <animateMotion dur="22s" repeatCount="indefinite" path="M229 120 A109 30 0 1 1 11 120 A109 30 0 1 1 229 120" />
-                </path>
-                <path className="home-orbit-moving" d="M0 -6 1.5 -1.5 6 0 1.5 1.5 0 6 -1.5 1.5 -6 0 -1.5 -1.5Z">
-                  <animateMotion dur="28s" repeatCount="indefinite" path="M11 120 A109 30 0 1 1 229 120 A109 30 0 1 1 11 120" />
-                </path>
-                <path className="home-orbit-still" transform="translate(229 120)" d="M0 -8 2 -2 8 0 2 2 0 8 -2 2 -8 0 -2 -2Z" />
-                <path className="home-orbit-still" transform="translate(11 120)" d="M0 -6 1.5 -1.5 6 0 1.5 1.5 0 6 -1.5 1.5 -6 0 -1.5 -1.5Z" />
-              </g>
-            </svg>
-          </div>
-          </AssistantLauncher>
+        <section className="home-profile mb-8">
+          <AssistantLauncher placement="profile" />
         </section>
       )}
-      {/* 搜索框：内联实时搜索，不跳转页面 */}
-      <section>
-        <SidebarTitle><T k="search" /></SidebarTitle>
-        <SidebarSearch articles={articles} />
-      </section>
+      <div ref={tools} className="space-y-8 lg:sticky lg:top-20 article-tools">
+      {articlePage && (
+        <section>
+          <SidebarTitle><T k="search" /></SidebarTitle>
+          <SidebarSearch />
+        </section>
+      )}
 
       {/* 标签云 —— 点击内联筛选，不跳转页面 */}
       <section>
@@ -106,12 +84,13 @@ export function SiteSidebar({
       {showAbout && (
         <section>
           <SidebarTitle><T k="about" /></SidebarTitle>
-          <p className="text-sm leading-relaxed text-[color:var(--color-ink-soft)]">
-            <T k="aboutText" />
+          <p className="whitespace-pre-line [overflow-wrap:anywhere] text-sm leading-relaxed text-[color:var(--color-ink-soft)]">
+            <SidebarAbout />
           </p>
         </section>
       )}
-    </div>
+      </div>
+    </>
   );
 }
 

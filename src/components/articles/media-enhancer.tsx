@@ -105,15 +105,17 @@ export function MediaEnhancer() {
       .forEach(enhanceVideo);
 
     // 正文图片点击放大：同一篇文章的所有图片组成一个灯箱序列
-    const imgs = Array.from(document.querySelectorAll<HTMLImageElement>(".article-content img"));
-    setPhotos(imgs.map((img) => ({ url: img.currentSrc || img.src, caption: img.alt })));
+    const containers = document.querySelectorAll(".article-content");
     const onClick = (e: Event) => {
-      const i = imgs.indexOf(e.target as HTMLImageElement);
-      if (i >= 0) setOpen(i);
+      if (!(e.target instanceof HTMLImageElement)) return;
+      const imgs = Array.from(document.querySelectorAll<HTMLImageElement>(".article-content img"));
+      const i = imgs.indexOf(e.target);
+      if (i < 0) return;
+      setPhotos(imgs.map(img => ({ url: img.currentSrc || img.src, caption: img.alt })));
+      setOpen(i);
     };
-    document.querySelectorAll(".article-content").forEach((el) => el.addEventListener("click", onClick));
-    return () =>
-      document.querySelectorAll(".article-content").forEach((el) => el.removeEventListener("click", onClick));
+    containers.forEach(el => el.addEventListener("click", onClick));
+    return () => containers.forEach(el => el.removeEventListener("click", onClick));
   }, []);
 
   return open !== null ? (

@@ -1,20 +1,19 @@
 /**
- * 安全设置页（服务端入口）
+ * 登录管理页（服务端入口）
  * 受工作台登录保护，交互逻辑见 security-content.tsx
  */
 import type { Metadata } from "next";
-import { StudioAuthGuard } from "@/components/studio/studio-auth-guard";
+import { requireStudio } from "@/components/studio/studio-auth-guard";
 import { SecurityContent } from "@/components/studio/security-content";
 
 export const metadata: Metadata = {
-  title: "安全设置",
+  title: "登录管理",
   robots: { index: false, follow: false },
 };
 
-export default function StudioSecurityPage() {
+export default async function StudioSecurityPage() {
+  await requireStudio("/studio/security");
   return (
-    <StudioAuthGuard>
-      <SecurityContent />
-    </StudioAuthGuard>
+    <SecurityContent />
   );
 }

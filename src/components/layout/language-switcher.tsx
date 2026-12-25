@@ -30,16 +30,16 @@ export function LanguageSwitcher() {
       <button
         type="button"
         onClick={() => setOpen((v) => !v)}
-        className="p-2.5 rounded-full bg-[var(--color-onyx)] text-white hover:bg-[var(--color-primary)] transition-colors"
+        className="header-icon transition-colors"
         aria-label={t("language")}
         aria-haspopup="listbox"
         aria-expanded={open}
-        title={t("language")}
       >
-        <Globe className="w-4 h-4" />
+        <Globe />
       </button>
       {open && (
         <ul
+          translate="no"
           role="listbox"
           className="absolute right-0 top-full mt-2 z-50 min-w-[9rem] rounded-2xl bg-[var(--color-paper)] py-1 text-sm text-[color:var(--color-ink)] shadow-xl"
         >

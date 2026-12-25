@@ -10,9 +10,10 @@
  * 使用 contentEditable 实现轻量级富文本编辑
  */
 "use client";
+import { uploadFile } from "@/lib/upload-file";
 
 import { useRouter } from "next/navigation";
-import { useRef, useState, useEffect, useCallback, useImperativeHandle } from "react";
+import { useLayoutEffect, useRef, useState, useEffect, useCallback, useImperativeHandle } from "react";
 import {
   Bold,
   Italic,
@@ -42,14 +43,16 @@ import {
   Plus,
   X,
   FileEdit,
+  LoaderCircle,
   Images,
   Music,
 } from "lucide-react";
 import { cn, escapeHtmlAttribute, isSafeLinkUrl } from "@/lib/utils";
 import { loadDraft, saveDraft, clearDraft, beaconDraft, hasDraftContent } from "@/lib/draft";
 import { ImageCropModal } from "@/components/editor/image-crop-modal";
+import { formatParagraphs, TypographyToolbar } from "./typography-toolbar";
 import { MediaPickerModal, type PickerMode } from "@/components/editor/media-picker-modal";
-import { ConfirmDialog } from "@/components/ui/confirm-dialog";
+import { ConfirmDialog, DialogSheet } from "@/components/ui/confirm-dialog";
 import {
   VideoInsertModal,
   VideoTrimModal,
@@ -163,7 +166,7 @@ export function RichTextEditor({
   /** 选区变化时保存（仅当光标在编辑器内部） */
   const saveSelection = () => {
     const sel = window.getSelection();
-    if (sel && sel.rangeCount > 0 && editorRef.current?.contains(sel.anchorNode)) {
+    if (sel && sel.rangeCount > 0 && editorRef.current?.contains(sel.getRangeAt(0).commonAncestorContainer)) {
       savedRangeRef.current = sel.getRangeAt(0).cloneRange();
     }
   };
@@ -183,14 +186,23 @@ export function RichTextEditor({
   const [tagArticles, setTagArticles] = useState<Record<string, string[]>>({});
   /** 等待确认删除的标签 */
   const [pendingDeleteTag, setPendingDeleteTag] = useState<string | null>(null);
+  const [addingLink, setAddingLink] = useState(false);
+  const [linkError, setLinkError] = useState("");
+  const [copyError, setCopyError] = useState("");
   const [tagDeleteError, setTagDeleteError] = useState("");
   /** 标签区域容器：用于点击外部关闭下拉 */
   const tagBoxRef = useRef<HTMLDivElement>(null);
   const [isVoiceRecording, setIsVoiceRecording] = useState(false);
   const [voiceSupported, setVoiceSupported] = useState(false);
   /** 预览状态：支持受控（父组件接管）/ 非受控（内部自管理）两种模式 */
+  const previewRef = useRef<HTMLDivElement>(null);
   const [internalPreview, setInternalPreview] = useState(false);
   const isPreview = controlledPreview ?? internalPreview;
+  useLayoutEffect(() => {
+    if (isPreview && previewRef.current) {
+      previewRef.current.innerHTML = editorRef.current?.innerHTML ?? "";
+    }
+  }, [isPreview]);
   const setIsPreview = (v: boolean) => {
     setInternalPreview(v);
     onPreviewChange?.(v);
@@ -368,8 +380,6 @@ export function RichTextEditor({
     if (!draftKey || !editorRef.current) return;
     if (!restoreDraft) return;
     let cancelled = false;
-    setIsRestoringDraft(true);
-    setRestoreError(null);
     loadDraft(draftKey).then((draft) => {
       if (cancelled || !editorRef.current) return;
       if (!draft) throw new Error("草稿不存在或已被删除");
@@ -391,7 +401,6 @@ export function RichTextEditor({
     return () => {
       cancelled = true;
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [draftKey, restoreDraft, restoreAttempt]);
 
   // 挂载后以浏览器规范化后的 innerHTML 初始化"已保存快照"
@@ -445,7 +454,9 @@ export function RichTextEditor({
 
   // 客户端路由切换文章不会触发 beforeunload，卸载时兜底保存一次草稿
   const unmountDraftRef = useRef({ draftKey, title, tags });
-  unmountDraftRef.current = { draftKey, title, tags };
+  useLayoutEffect(() => {
+    unmountDraftRef.current = { draftKey, title, tags };
+  }, [draftKey, title, tags]);
 
   useEffect(() => {
     const editor = editorRef.current;
@@ -467,14 +478,16 @@ export function RichTextEditor({
 
   /* ---------- 媒体编辑状态 ---------- */
   /** 当前点选中的媒体元素及其屏幕位置（用于浮动工具条） */
+  const selectedMedia = useRef<HTMLElement | null>(null);
   const [activeMedia, setActiveMedia] = useState<{
     type: "image" | "video";
-    el: HTMLElement;
+    width: string;
+    wrap: string;
     top: number;
     left: number;
   } | null>(null);
   /** 正在裁剪的图片元素 */
-  const [cropTarget, setCropTarget] = useState<HTMLImageElement | null>(null);
+  const [cropTarget, setCropTarget] = useState<string | null>(null);
   /** 视频工具弹窗：trim 剪辑 / chapters 章节 */
   const [videoTool, setVideoTool] = useState<{
     mode: "trim" | "chapters";
@@ -485,52 +498,12 @@ export function RichTextEditor({
   // 语音识别实例引用
   const recognitionRef = useRef<any>(null);
 
-  // 检测语音 API 支持
-  useEffect(() => {
-    const SpeechRecognition =
-      (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
-    if (SpeechRecognition) {
-      setVoiceSupported(true);
-      recognitionRef.current = new SpeechRecognition();
-      recognitionRef.current.continuous = true;
-      recognitionRef.current.interimResults = true;
-      recognitionRef.current.lang = "zh-CN";
-
-      // 识别结果回调
-      recognitionRef.current.onresult = (event: any) => {
-        let finalTranscript = "";
-
-        for (let i = event.resultIndex; i < event.results.length; i++) {
-          const transcript = event.results[i][0].transcript;
-          if (event.results[i].isFinal) {
-            finalTranscript += transcript;
-          }
-        }
-
-        // 将识别文本插入到光标位置
-        if (finalTranscript) {
-          insertTextAtCursor(finalTranscript);
-        }
-      };
-    }
-
-    return () => {
-      const recognition = recognitionRef.current;
-      if (!recognition) return;
-      recognition.onresult = null;
-      recognition.onend = null;
-      recognition.onerror = null;
-      recognition.abort();
-      recognitionRef.current = null;
-    };
-  }, []);
-
   /**
    * 在光标/选区位置插入文本
    * 优先用当前选区；选区丢失（如点击了面板按钮）时回退到保存的选区
    * 若有选中文字，deleteContents 会将其替换，实现"原地润色"
    */
-  const insertTextAtCursor = (text: string): boolean => {
+  const insertTextAtCursor = useCallback((text: string): boolean => {
     const selection = window.getSelection();
     let range: Range | null = null;
 
@@ -562,15 +535,82 @@ export function RichTextEditor({
     editorRef.current.focus();
     setContentTick((t) => t + 1);
     return true;
-  };
+  }, []);
+
+  // 检测语音 API 支持
+  useEffect(() => {
+    let cancelReady: (() => void) | undefined;
+    const SpeechRecognition =
+      (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+    if (SpeechRecognition) {
+      const ready = requestAnimationFrame(() => setVoiceSupported(true));
+      cancelReady = () => cancelAnimationFrame(ready);
+      recognitionRef.current = new SpeechRecognition();
+      recognitionRef.current.continuous = true;
+      recognitionRef.current.interimResults = true;
+      recognitionRef.current.lang = "zh-CN";
+
+      // 识别结果回调
+      recognitionRef.current.onresult = (event: any) => {
+        let finalTranscript = "";
+
+        for (let i = event.resultIndex; i < event.results.length; i++) {
+          const transcript = event.results[i][0].transcript;
+          if (event.results[i].isFinal) {
+            finalTranscript += transcript;
+          }
+        }
+
+        // 将识别文本插入到光标位置
+        if (finalTranscript) {
+          insertTextAtCursor(finalTranscript);
+        }
+      };
+    }
+
+    return () => {
+      cancelReady?.();
+      const recognition = recognitionRef.current;
+      if (!recognition) return;
+      recognition.onresult = null;
+      recognition.onend = null;
+      recognition.onerror = null;
+      recognition.abort();
+      recognitionRef.current = null;
+    };
+  }, [insertTextAtCursor]);
 
   /**
    * 执行编辑命令
    */
   const execCommand = (action: string, value?: string) => {
-    editorRef.current?.focus();
+    const editor = editorRef.current;
+    if (!editor?.isContentEditable) return;
+    const saved = savedRangeRef.current;
+    const selection = window.getSelection();
+    if (document.activeElement !== editor) {
+      editor.focus({ preventScroll: true });
+      if (selection && saved && editor.contains(saved.commonAncestorContainer)) {
+        selection.removeAllRanges();
+        selection.addRange(saved);
+      }
+    }
 
     switch (action) {
+      case "text-align":
+      case "text-indent":
+      case "line-height":
+      case "font-weight":
+      case "margin-bottom":
+      case "clear":
+        formatParagraphs(editor, action, value ?? "");
+        setContentTick(t => t + 1);
+        break;
+      case "fontName":
+      case "fontSize":
+        document.execCommand("styleWithCSS", false, "false");
+        document.execCommand(action, false, value);
+        break;
       case "h1":
         document.execCommand("formatBlock", false, "h1");
         break;
@@ -584,17 +624,21 @@ export function RichTextEditor({
         document.execCommand("formatBlock", false, "pre");
         break;
       case "createLink": {
-        const url = prompt("输入链接地址：");
-        if (url && isSafeLinkUrl(url)) {
-          document.execCommand("createLink", false, url);
-        } else if (url) {
-          alert("仅支持 HTTP、HTTPS、FTP、邮件、电话或相对链接。");
+        if (!value) break;
+        if (selection?.isCollapsed) {
+          const link = document.createElement("a");
+          link.setAttribute("href", value);
+          link.textContent = value;
+          document.execCommand("insertHTML", false, link.outerHTML);
+        } else {
+          document.execCommand("createLink", false, value);
         }
         break;
       }
       default:
         document.execCommand(action, false, value);
     }
+    saveSelection();
   };
 
   /**
@@ -615,47 +659,57 @@ export function RichTextEditor({
   /**
    * 插入图片：上传到服务器（进入媒体库），正文只保存地址；上传失败时回退为压缩后的内嵌图
    */
+  const [uploadingImages, setUploadingImages] = useState(false);
+  const [imageError, setImageError] = useState("");
+  const [draggingImages, setDraggingImages] = useState(false);
+
+  async function insertImages(files: File[], position?: Range | null) {
+    const editor = editorRef.current;
+    if (!editor?.isContentEditable || uploadingImages || !files.length) return;
+    const range = (position ?? savedRangeRef.current)?.cloneRange();
+    const parts: string[] = [];
+    const errors: string[] = [];
+    setUploadingImages(true);
+    setImageError("");
+    try {
+      for (const file of files) {
+        if (!file.type.startsWith("image/")) {
+          errors.push(file.name + " 不是图片");
+          continue;
+        }
+        try {
+          const src = await uploadFile(file);
+          parts.push(`<img src="${escapeHtmlAttribute(src)}" alt="${escapeHtmlAttribute(file.name)}" class="max-w-full rounded-lg my-4" />`);
+        } catch (error) {
+          errors.push(error instanceof Error ? error.message : "图片上传失败");
+        }
+      }
+      if (parts.length && editor.isConnected) {
+        editor.focus({ preventScroll: true });
+        if (range && editor.contains(range.commonAncestorContainer)) {
+          const selection = window.getSelection();
+          selection?.removeAllRanges();
+          selection?.addRange(range);
+        }
+        execCommand("insertHTML", parts.join(""));
+        saveSelection();
+        setContentTick(t => t + 1);
+      }
+      setImageError(errors.join(" · "));
+    } finally {
+      setUploadingImages(false);
+    }
+  }
+
   const handleInsertImage = () => {
     const input = document.createElement("input");
     input.type = "file";
-    input.accept = "image/*";
+    input.accept = "image/jpeg,image/png,image/webp,image/gif";
     input.multiple = true;
-
-    input.onchange = async (e) => {
-      const files = (e.target as HTMLInputElement).files;
-      if (!files) return;
-
-      for (const file of Array.from(files)) {
-        let src = "";
-        try {
-          const form = new FormData();
-          form.append("file", file);
-          const res = await fetch("/api/media", { method: "POST", body: form });
-          if (res.ok) src = (await res.json()).item.url;
-        } catch {
-          /* 回退到内嵌 */
-        }
-        if (!src) {
-          try {
-            src = await readImageCompressed(file);
-          } catch {
-            continue;
-          }
-        }
-        execCommand(
-          "insertHTML",
-          `<img src="${escapeHtmlAttribute(src)}" alt="${escapeHtmlAttribute(file.name)}" class="max-w-full rounded-lg my-4" />`
-        );
-      }
-      setContentTick((t) => t + 1);
-    };
-
+    input.onchange = () => void insertImages(Array.from(input.files ?? []));
     input.click();
   };
 
-  /**
-   * 插入视频：打开插入弹窗（本地上传 / URL 两种方式）
-   */
   const handleInsertVideo = () => setIsVideoInsertOpen(true);
 
   /* ---------- 媒体选中与编辑 ---------- */
@@ -668,12 +722,14 @@ export function RichTextEditor({
     const tag = target.tagName;
     if (tag === "IMG" || tag === "VIDEO") {
       const rect = target.getBoundingClientRect();
+      selectedMedia.current = target;
       setActiveMedia({
         type: tag === "IMG" ? "image" : "video",
-        el: target,
+        width: target.style.width,
+        wrap: target.style.cssFloat,
         // 工具条浮在元素上方；太靠上则放到元素下方
-        top: rect.top > 60 ? rect.top - 48 : rect.bottom + 8,
-        left: Math.max(8, rect.left),
+        top: Math.max(8, Math.min(window.innerHeight - 116, rect.top > 180 ? rect.top - 110 : rect.bottom + 8)),
+        left: Math.max(8, Math.min(window.innerWidth - 392, rect.left)),
       });
     } else {
       setActiveMedia(null);
@@ -682,8 +738,11 @@ export function RichTextEditor({
 
   /** 设置图片文字环绕方式：左环绕 / 块状居中 / 右环绕 */
   const setImageWrap = (mode: "left" | "block" | "right") => {
-    const img = activeMedia?.el as HTMLImageElement | undefined;
+    const img = selectedMedia.current;
     if (!img) return;
+    if (mode !== "block" && (!img.style.width.endsWith("%") || parseFloat(img.style.width) > 75)) {
+      img.style.width = "40%";
+    }
     if (mode === "left") {
       img.style.cssFloat = "left";
       img.style.margin = "0.25rem 1rem 0.5rem 0";
@@ -695,14 +754,18 @@ export function RichTextEditor({
       img.style.display = "block";
       img.style.margin = "1rem auto";
     }
+    setActiveMedia(prev => prev && { ...prev, width: img.style.width, wrap: img.style.cssFloat });
     setContentTick((t) => t + 1);
   };
 
   /** 设置媒体宽度百分比（缩放文章中的大小） */
   const setMediaWidth = (pct: number) => {
-    if (!activeMedia) return;
-    (activeMedia.el as HTMLElement).style.width = `${pct}%`;
-    (activeMedia.el as HTMLElement).style.maxWidth = "100%";
+    const node = selectedMedia.current;
+    if (!activeMedia || !node) return;
+    const width = `${pct}%`;
+    node.style.width = width;
+    node.style.maxWidth = "100%";
+    setActiveMedia(prev => prev && { ...prev, width });
     setContentTick((t) => t + 1);
   };
 
@@ -773,6 +836,20 @@ export function RichTextEditor({
     }
   };
 
+  const [checks,setChecks] = useState<string[]>([]);
+  async function copyToDraft() {
+    if(!editorRef.current || isSaving || isSavingDraft)return;
+    setCopyError("");
+    setIsSavingDraft(true);
+    try {
+      const html=getCleanHtml();
+      const key="new-"+crypto.randomUUID();
+      await saveDraft(key,(title.trim()||"未命名").slice(0,90)+"（副本）",html,tags);
+      onDraftsChanged?.();
+      router.push("/studio/editor?draft="+key);
+    }catch {setCopyError("创建副本失败，请重试")}
+    finally{setIsSavingDraft(false)}
+  }
   const openPublishDialog = () => {
     if (!publishOptions) {
       void handleSave();
@@ -788,6 +865,17 @@ export function RichTextEditor({
         : ""
     );
     setPublishError("");
+    const issues:string[]=[];
+    const editor=editorRef.current;
+    if(editor){
+      const broken=Array.from(editor.querySelectorAll("img")).filter(i=>!i.getAttribute("src") || (i.complete&&!i.naturalWidth));
+      const emptyLinks=Array.from(editor.querySelectorAll("a")).filter(a=>["","#"].includes(a.getAttribute("href")?.trim()??""));
+      if(broken.length)issues.push(broken.length+" 张图片尚未加载成功");
+      if(emptyLinks.length)issues.push(emptyLinks.length+" 处链接缺少地址");
+      if(/\[\[图\d+\]\]/.test(editor.innerText))issues.push("正文里还留有图片占位符");
+      if(!tags.length)issues.push("还没添加文章标签");
+    }
+    setChecks(issues);
     publishOptions.onOpen();
     publishDialogRef.current?.showModal();
   };
@@ -848,7 +936,7 @@ export function RichTextEditor({
         outline: req.outline,
         style: req.style,
         length: req.length,
-        images: req.images.map((img) => img.caption),
+        images: req.images,
       }),
     });
     const data = await res.json().catch(() => null);
@@ -860,7 +948,7 @@ export function RichTextEditor({
     const used = new Set<number>();
     const imgHtml = (n: number) => {
       const img = req.images[n - 1];
-      if (!img) return "";
+      if (!img || used.has(n)) return "";
       used.add(n);
       return `<img src="${escapeHtmlAttribute(img.src)}" alt="${escapeHtmlAttribute(img.caption || `图${n}`)}" class="max-w-full rounded-lg my-4" />`;
     };
@@ -888,7 +976,13 @@ export function RichTextEditor({
   };
 
   return (
-    <div className="overflow-hidden border-t-[6px] border-[var(--color-ink)]">
+    <div className="overflow-hidden border-t-[6px] border-[var(--color-ink)]" onKeyDown={event=>{
+      if(!draftKey||event.nativeEvent.isComposing||event.repeat||!(event.ctrlKey||event.metaKey))return;
+      if(event.key.toLowerCase()==="s"){
+        event.preventDefault();
+        if(!isSaving)void handleManualSaveDraft();
+      }
+    }}>
       {publishOptions && (
         <dialog
           ref={publishDialogRef}
@@ -899,6 +993,9 @@ export function RichTextEditor({
           className="m-auto w-[calc(100%-2rem)] max-w-md border-4 border-[var(--color-ink)] bg-[var(--color-paper)] p-8 text-[var(--color-ink)] shadow-2xl backdrop:bg-[var(--color-onyx)]/60"
         >
           <h3 id="publish-dialog-title" className="font-display text-4xl font-black"><span className="marker-title">选择发布方式</span></h3>
+          {!!checks.length&&<ul className="mt-5 bg-onyx text-mist px-5 py-4 font-bold">
+            {checks.map(issue=><li key={issue}>{issue}</li>)}
+          </ul>}
           <div className="mt-6 space-y-4 text-base font-bold">
             <label className="flex items-center gap-3">
               <input className="h-5 w-5 accent-[var(--color-primary)]" type="radio" name="publish-mode" checked={publishMode === "now"} onChange={() => { setPublishMode("now"); setPublishError(""); }} />
@@ -927,7 +1024,7 @@ export function RichTextEditor({
           </div>
           <div className="mt-8 flex justify-end gap-3">
             <button type="button" disabled={isSaving} onClick={() => publishDialogRef.current?.close()} className="rounded-full bg-[var(--color-onyx)] px-6 py-3 text-base font-black text-[var(--color-accent)] disabled:opacity-50">取消</button>
-            <button type="button" disabled={isSaving} onClick={confirmPublish} className="rounded-full bg-[var(--color-accent)] px-6 py-3 text-base font-black text-[var(--color-onyx)] disabled:opacity-50">
+            <button type="button" disabled={isSaving} aria-busy={isSaving} onClick={confirmPublish} className="publish-confirm rounded-full bg-[var(--color-accent)] px-6 py-3 text-base font-black text-[var(--color-onyx)] disabled:opacity-50">
               {isSaving ? "发布中..." : publishMode === "scheduled" ? "确认定时" : "确认发布"}
             </button>
           </div>
@@ -935,7 +1032,11 @@ export function RichTextEditor({
       )}
       {restoreError && (
         <p role="alert" className="px-5 py-3 text-sm text-[var(--color-danger)]">
-          {restoreError}。<button type="button" className="underline" onClick={() => setRestoreAttempt((attempt) => attempt + 1)}>重试加载</button>
+          {restoreError}。<button type="button" className="ui-text-action" onClick={() => {
+            setIsRestoringDraft(true);
+            setRestoreError(null);
+            setRestoreAttempt((attempt) => attempt + 1);
+          }}>重试加载</button>
         </p>
       )}
       <fieldset disabled={isSaving || isRestoringDraft || !!restoreError}>
@@ -945,7 +1046,7 @@ export function RichTextEditor({
         placeholder="输入文章标题..."
         value={title}
         onChange={(e) => setTitle(e.target.value)}
-        className="w-full px-1 py-8 text-5xl font-display font-black bg-transparent border-b-4 border-[var(--color-ink)] outline-none placeholder:opacity-30"
+        className="w-full px-1 py-5 sm:py-8 text-[clamp(1.75rem,10vw,3rem)] font-display font-black bg-transparent border-b-4 border-ink outline-none placeholder:text-ink-soft/75"
       />
 
       {/* 标签选择：从已有标签中选，或新建标签 */}
@@ -1008,7 +1109,7 @@ export function RichTextEditor({
                       <button
                         type="button"
                         onClick={() => { setTagDeleteError(""); setPendingDeleteTag(t); }}
-                        className="mr-1.5 rounded-full p-1 hover:bg-[var(--color-primary)] hover:text-white"
+                        className="mr-1.5 rounded-full p-1 hover:bg-[var(--color-primary)] dark:hover:text-primary-contrast hover:text-white"
                         aria-label={`删除候选标签 ${t}`}
                         title="删除这个标签"
                       >
@@ -1078,7 +1179,8 @@ export function RichTextEditor({
 
       {/* 工具栏 */}
       {!isPreview && (
-        <div className="flex flex-wrap items-center gap-1 px-4 py-3 bg-[var(--color-onyx)] text-[#f3efe5]">
+        <div className="writing-tools flex flex-wrap items-center gap-1 px-4 py-3 bg-onyx text-mist">
+          <TypographyToolbar apply={execCommand} />
           {/* 基础格式 */}
           {FORMAT_BUTTONS.map((btn) => (
             <ToolbarBtn key={btn.action} btn={btn} onClick={() => execCommand(btn.action)} />
@@ -1100,7 +1202,7 @@ export function RichTextEditor({
 
           <ToolbarBtn
             btn={{ icon: LinkIcon, label: "链接", action: "createLink" }}
-            onClick={() => execCommand("createLink")}
+            onClick={() => { saveSelection(); setLinkError(""); setAddingLink(true); }}
           />
 
           <Divider />
@@ -1119,7 +1221,7 @@ export function RichTextEditor({
             onClick={() => setPickerMode("images")}
           />
           <ToolbarBtn
-            btn={{ icon: Music, label: "插入网易云歌曲", action: "music" }}
+            btn={{ icon: Music, label: "插入歌曲", action: "music" }}
             onClick={() => setPickerMode("music")}
           />
 
@@ -1132,8 +1234,8 @@ export function RichTextEditor({
               className={cn(
                 "flex items-center gap-1.5 px-3 py-1.5 rounded-full text-sm font-bold transition-colors",
                 isVoiceRecording
-                  ? "bg-[var(--color-primary)] text-white animate-pulse"
-                  : "hover:bg-[#f3efe5]/15"
+                  ? "bg-[var(--color-primary)] text-primary-contrast animate-pulse"
+                  : "hover:bg-mist/15"
               )}
               title={isVoiceRecording ? "停止语音输入" : "开始语音输入"}
             >
@@ -1151,12 +1253,12 @@ export function RichTextEditor({
           <ToolbarBtn btn={{ icon: Redo, label: "重做", action: "redo" }} onClick={() => execCommand("redo")} />
 
           {/* 右侧操作区 */}
-          <div className="ml-auto flex items-center gap-2">
+          <div className="ml-auto flex max-w-full flex-wrap items-center justify-end gap-2 max-sm:[&>button]:px-3">
             {/* 自动保存状态 / 手动保存反馈 */}
             {draftFlash ? (
-              <span className="text-sm font-bold text-[var(--color-accent)]">{draftFlash}</span>
+              <span role="status" className={(draftFlash==="草稿已保存" ? "save-feedback " : "") + "text-sm font-bold text-[var(--color-accent)]"}>{draftFlash}</span>
             ) : draftKey && draftSavedAt ? (
-              <span className="text-sm text-[#f3efe5]/60">
+              <span className="text-sm text-mist/60">
                 草稿 {new Date(draftSavedAt).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" })}
               </span>
             ) : null}
@@ -1166,20 +1268,25 @@ export function RichTextEditor({
               <button
                 onClick={handleManualSaveDraft}
                 disabled={isSavingDraft}
-                className="flex items-center gap-1.5 px-4 py-2 rounded-full bg-[#f3efe5]/15 text-sm font-black hover:bg-[#f3efe5]/25 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
-                title="立即保存为草稿（不发布）"
+                className="flex items-center gap-1.5 px-4 py-2 rounded-full bg-mist/15 text-sm font-black hover:bg-mist/25 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+                aria-keyshortcuts="Control+S Meta+S" title="保存草稿 (Ctrl / ⌘ + S)"
               >
-                <FileEdit className="w-4 h-4" />
+                {isSavingDraft ? <LoaderCircle className="size-4 motion-safe:animate-spin" /> : <FileEdit className="size-4" />}
                 <span className="hidden sm:inline">
                   {isSavingDraft ? "保存中..." : "保存为草稿"}
                 </span>
               </button>
             )}
 
+            {draftKey && !/^new(?:-|$)/.test(draftKey) && <button
+              className="px-3 py-2 text-sm font-black hover:text-accent"
+              disabled={isSaving || isSavingDraft} onClick={copyToDraft}>另存为新稿</button>}
             {/* AI 助手按钮 */}
             <button
               onMouseDown={(e) => e.preventDefault()}
               onClick={() => setIsAIOpen((v) => !v)}
+              aria-label="AI 助手"
+              aria-expanded={isAIOpen}
               className="flex items-center gap-1.5 px-4 py-2 rounded-full bg-[var(--color-accent)] text-[var(--color-onyx)] text-sm font-black transition-colors"
             >
               <Wand2 className="w-4 h-4" />
@@ -1189,7 +1296,8 @@ export function RichTextEditor({
             {/* 预览切换 */}
             <button
               onClick={() => setIsPreview(true)}
-              className="flex items-center gap-1.5 px-4 py-2 rounded-full hover:bg-[#f3efe5]/15 text-sm font-black"
+              aria-label="预览"
+              className="flex items-center gap-1.5 px-4 py-2 rounded-full hover:bg-mist/15 text-sm font-black"
             >
               <Eye className="w-4 h-4" />
               <span className="hidden sm:inline">预览</span>
@@ -1198,12 +1306,12 @@ export function RichTextEditor({
             {/* 发布按钮：标题为空或提交中时禁用（悬停提示原因） */}
             <button
               onClick={openPublishDialog}
-              disabled={isSaving || !title.trim()}
+              disabled={isSaving || uploadingImages || !title.trim()}
               title={!title.trim() ? "请先输入文章标题" : undefined}
-              className="flex items-center gap-1.5 px-6 py-2 rounded-full bg-[var(--color-primary)] text-white text-sm font-black disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
+              className="flex items-center gap-1.5 whitespace-nowrap px-6 py-2 rounded-full bg-[var(--color-primary)] text-primary-contrast text-sm font-black disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
             >
               <Save className="w-4 h-4" />
-              <span>{isSaving ? "发布中..." : "发布"}</span>
+              <span>{publishOptions ? (isSaving ? "发布中…" : "发布") : (isSaving ? "提交中…" : "提交修改")}</span>
             </button>
           </div>
         </div>
@@ -1225,10 +1333,8 @@ export function RichTextEditor({
       {isPreview && (
         <div className="relative">
           <div
-            className="article-content p-6 max-w-none"
-            dangerouslySetInnerHTML={{
-              __html: editorRef.current?.innerHTML || "",
-            }}
+            className="article-content mx-auto px-6 pt-16 pb-6"
+            ref={previewRef}
           />
           <button
             onClick={() => setIsPreview(false)}
@@ -1239,32 +1345,63 @@ export function RichTextEditor({
         </div>
       )}
       <div
+        onDragOver={event => {
+          if (!event.dataTransfer.types.includes("Files")) return;
+          event.preventDefault();
+          setDraggingImages(true);
+        }}
+        onDragLeave={() => setDraggingImages(false)}
+        onDrop={event => {
+          setDraggingImages(false);
+          if (!event.dataTransfer.types.includes("Files")) return;
+          event.preventDefault();
+          const {clientX: x, clientY: y} = event;
+          const caret = document.caretPositionFromPoint?.(x, y);
+          const range = caret ? document.createRange() : document.caretRangeFromPoint?.(x, y);
+          if (caret && range) {
+            range.setStart(caret.offsetNode, caret.offset);
+            range.collapse(true);
+          }
+          void insertImages(Array.from(event.dataTransfer.files), range);
+        }}
+        onPaste={event => {
+          const images = Array.from(event.clipboardData.files).filter(file => file.type.startsWith("image/"));
+          if (!images.length) return;
+          event.preventDefault();
+          saveSelection();
+          void insertImages(images);
+        }}
         ref={editorRef}
         contentEditable={!isSaving && !isRestoringDraft && !restoreError}
         suppressContentEditableWarning
         onMouseUp={saveSelection}
         onKeyUp={saveSelection}
+        onBlur={saveSelection}
+        onSelect={saveSelection}
         onClick={handleEditorClick}
-        onInput={() => setContentTick((t) => t + 1)}
+        onInput={() => { saveSelection(); setContentTick((t) => t + 1); }}
         onScroll={() => setActiveMedia(null)}
         className={cn(
-          "prose-like min-h-[480px] max-h-[640px] overflow-y-auto px-1 py-8 text-lg focus:outline-none text-[color:var(--color-ink)]",
+          draggingImages && "ring-2 ring-inset ring-primary bg-accent/10",
+          "prose-like min-h-[480px] max-h-[640px] overflow-y-auto px-1 py-8 text-[17px] leading-[1.85] focus:outline-none text-[color:var(--color-ink)]",
           isPreview && "hidden"
         )}
         dangerouslySetInnerHTML={{ __html: initialContent }}
         data-placeholder="开始写点什么...（使用工具栏格式化，或点击麦克风语音输入）"
       />
 
+      {uploadingImages && <p role="status">正在上传图片…</p>}
+      {imageError && <p className="break-all text-danger" role="alert">{imageError}</p>}
       {/* CSS for contentEditable placeholder */}
       <style>{`
         [contenteditable]:empty:before {
           content: attr(data-placeholder);
           color: var(--color-ink-soft);
-          opacity: 0.5;
+          opacity: 0.8;
           pointer-events: none;
         }
         [contenteditable] h1 { font-size: 1.875rem; font-weight: bold; margin: 1rem 0 0.5rem; }
-        [contenteditable] h2 { font-size: 1.5rem; font-weight: bold; margin: 1rem 0 0.5rem; border-bottom: 1px solid; padding-bottom: 0.25rem; }
+        [contenteditable] h2 { display: flow-root; font-size: 1.5rem; font-weight: bold; margin: 1rem 0 0.5rem; border-bottom: 1px solid; padding-bottom: 0.25rem; }
         [contenteditable] blockquote { border-left: 4px solid var(--color-primary); padding-left: 1rem; margin: 0.5rem 0; color: var(--color-ink-soft); font-style: italic; }
         [contenteditable] pre { background: #111827; color: #f3f4f6; padding: 1rem; border-radius: 0.5rem; overflow-x: auto; margin: 0.5rem 0; font-size: 0.875rem; }
         [contenteditable] ul { list-style: disc; padding-left: 1.5rem; }
@@ -1278,27 +1415,34 @@ export function RichTextEditor({
       {/* 媒体浮动工具条：点选图片/视频后浮现 */}
       {activeMedia && !isPreview && (
         <div
-          className="fixed z-40 flex items-center gap-1 px-2 py-1.5 rounded-full bg-[var(--color-onyx)] text-white shadow-lg"
+          className="fixed z-50 flex w-96 max-w-[calc(100vw-16px)] flex-wrap items-center justify-center gap-1 p-2 rounded-xl bg-[var(--color-onyx)] text-white shadow-lg"
           style={{ top: activeMedia.top, left: activeMedia.left }}
-          onMouseDown={(e) => e.preventDefault()}
+          onMouseDown={(e) => { if (!(e.target instanceof HTMLInputElement)) e.preventDefault(); }}
         >
           {activeMedia.type === "image" && (
             <>
               {/* 文字环绕方式 */}
-              <button className="p-1.5 rounded hover:bg-white/20" title="左环绕（文字在右）" onClick={() => setImageWrap("left")}>
-                <AlignLeft className="w-4 h-4" />
-              </button>
-              <button className="p-1.5 rounded hover:bg-white/20" title="块状居中（不环绕）" onClick={() => setImageWrap("block")}>
-                <AlignCenter className="w-4 h-4" />
-              </button>
-              <button className="p-1.5 rounded hover:bg-white/20" title="右环绕（文字在左）" onClick={() => setImageWrap("right")}>
-                <AlignRight className="w-4 h-4" />
-              </button>
-              <span className="w-px h-4 bg-white/30 mx-0.5" />
+              <div className="flex w-full justify-center gap-1">
+                {([[AlignLeft, "left", "图左文右"], [AlignCenter, "block", "独占一行"], [AlignRight, "right", "图右文左"]] as const).map(([Icon, mode, label]) => (
+                  <button key={mode} type="button"
+                    aria-pressed={(activeMedia.wrap || "none") === (mode === "block" ? "none" : mode)}
+                    className="flex items-center gap-1 rounded-full px-2 py-1 text-xs hover:bg-white/20 aria-pressed:bg-accent aria-pressed:text-onyx"
+                    onClick={() => setImageWrap(mode)}>
+                    <Icon size={14} />{label}
+                  </button>
+                ))}
+              </div>
             </>
           )}
 
-          {/* 尺寸缩放 */}
+          <label className="flex w-full gap-3 items-center px-2 text-xs tabular-nums">
+            宽度
+            <input type="range" min="10" max="100" aria-label="媒体宽度百分比"
+              value={activeMedia.width.endsWith("%") ? parseFloat(activeMedia.width) : 100}
+              className="min-w-0 flex-1 accent-accent"
+              onChange={e => setMediaWidth(e.target.valueAsNumber)} />
+            {activeMedia.width || "自动"}
+          </label>
           {[25, 50, 75, 100].map((pct) => (
             <button
               key={pct}
@@ -1316,7 +1460,7 @@ export function RichTextEditor({
             <button
               className="flex items-center gap-1 px-1.5 py-1 rounded text-xs hover:bg-white/20"
               onClick={() => {
-                setCropTarget(activeMedia.el as HTMLImageElement);
+                setCropTarget((selectedMedia.current as HTMLImageElement).src);
                 setActiveMedia(null);
               }}
             >
@@ -1327,7 +1471,7 @@ export function RichTextEditor({
               <button
                 className="flex items-center gap-1 px-1.5 py-1 rounded text-xs hover:bg-white/20"
                 onClick={() => {
-                  setVideoTool({ mode: "trim", el: activeMedia.el as HTMLVideoElement });
+                  setVideoTool({ mode: "trim", el: selectedMedia.current as HTMLVideoElement });
                   setActiveMedia(null);
                 }}
               >
@@ -1336,7 +1480,7 @@ export function RichTextEditor({
               <button
                 className="flex items-center gap-1 px-1.5 py-1 rounded text-xs hover:bg-white/20"
                 onClick={() => {
-                  setVideoTool({ mode: "chapters", el: activeMedia.el as HTMLVideoElement });
+                  setVideoTool({ mode: "chapters", el: selectedMedia.current as HTMLVideoElement });
                   setActiveMedia(null);
                 }}
               >
@@ -1350,17 +1494,17 @@ export function RichTextEditor({
       {/* 图片裁剪弹窗 */}
       {cropTarget && (
         <ImageCropModal
-          src={cropTarget.src}
+          src={cropTarget}
           onClose={() => setCropTarget(null)}
           onApply={(dataUrl) => {
-            cropTarget.src = dataUrl;
+            if (selectedMedia.current instanceof HTMLImageElement) selectedMedia.current.src = dataUrl;
             setCropTarget(null);
             setContentTick((t) => t + 1);
           }}
         />
       )}
 
-      {/* 媒体库选图 / 网易云歌曲弹窗 */}
+      {/* 媒体库选图 / 歌曲弹窗 */}
       {pickerMode && (
         <MediaPickerModal
           mode={pickerMode}
@@ -1421,6 +1565,32 @@ export function RichTextEditor({
         />
       )}
       </fieldset>
+      <DialogSheet open={addingLink} title="插入链接" icon={<LinkIcon aria-hidden="true" size={22}/>}
+        onCancel={() => setAddingLink(false)}>
+        <form onSubmit={event => {
+          event.preventDefault();
+          const href = String(new FormData(event.currentTarget).get("href") ?? "").trim();
+          if (!isSafeLinkUrl(href)) {
+            setLinkError("请使用网页、FTP、邮件、电话或站内相对地址。");
+            return;
+          }
+          setAddingLink(false);
+          // 弹窗关闭、编辑区恢复焦点后再应用保存的选区。
+          requestAnimationFrame(() => execCommand("createLink", href));
+        }}>
+          <label className="mt-4 grid gap-2 font-bold">链接地址
+            <input name="href" className="ui-field" placeholder="https://…" required
+              onInput={() => setLinkError("")} aria-invalid={!!linkError} />
+          </label>
+          {linkError && <p role="alert">{linkError}</p>}
+          <div className="studio-actions justify-end">
+            <button type="button" className="studio-action" onClick={() => setAddingLink(false)}>取消</button>
+            <button type="submit" className="studio-action studio-action-primary">插入链接</button>
+          </div>
+        </form>
+      </DialogSheet>
+      {copyError && <p className="text-danger" role="alert">{copyError}</p>}
+
     </div>
   );
 }
@@ -1438,9 +1608,12 @@ function ToolbarBtn({
   const Icon = btn.icon;
   return (
     <button
+      type="button"
+      onMouseDown={e => e.preventDefault()}
+      aria-label={btn.label}
       onClick={onClick}
       title={`${btn.label}${btn.shortcut ? ` (${btn.shortcut})` : ""}`}
-      className="flex items-center justify-center w-9 h-9 rounded-full hover:bg-[#f3efe5]/15 transition-colors"
+      className="flex items-center justify-center w-9 h-9 rounded-full hover:bg-mist/15 transition-colors"
     >
       <Icon className="w-4 h-4" />
     </button>
@@ -1451,7 +1624,7 @@ function ToolbarBtn({
  * 分隔线子组件
  */
 function Divider() {
-  return <div className="w-px h-5 bg-[#f3efe5]/25 mx-1.5" />;
+  return <div className="w-px h-5 bg-mist/25 mx-1.5" />;
 }
 
 /** 读取图片并压缩为 JPEG/PNG data URL，控制文章体积 */
@@ -1465,7 +1638,7 @@ function readImageCompressed(file: File, maxSide = 1600): Promise<string> {
       img.onerror = () => reject(new Error("图片格式不支持"));
       img.onload = () => {
         const scale = Math.min(1, maxSide / Math.max(img.width, img.height));
-        if (scale === 1 && file.size < 600 * 1024) return resolve(src);
+        if (scale === 1 && file.size < 600 * 1024 && /^image\/(jpeg|png|gif|webp)$/.test(file.type)) return resolve(src);
         const canvas = document.createElement("canvas");
         canvas.width = Math.round(img.width * scale);
         canvas.height = Math.round(img.height * scale);
@@ -1517,11 +1690,11 @@ function AIAssistantPanel({
     `px-5 py-2 rounded-full text-base font-black transition-colors ${
       active
         ? "bg-[var(--color-accent)] text-[var(--color-onyx)]"
-        : "text-[#f3efe5]/70 hover:text-[#f3efe5]"
+        : "text-mist/70 hover:text-mist"
     }`;
 
   return (
-    <div className="bg-[var(--color-onyx)] text-[#f3efe5] p-5 sm:p-6 border-t-4 border-[var(--color-accent)]">
+    <div className="bg-[var(--color-onyx)] text-mist p-5 sm:p-6 border-t-4 border-[var(--color-accent)]">
       <div className="flex flex-wrap items-center gap-3 mb-5">
         <h3 className="font-display text-3xl font-black mr-3">AI 写作助手</h3>
         <button
@@ -1551,7 +1724,7 @@ function AIAssistantPanel({
 }
 
 /**
- * 一键成文：输入大纲、上传配图并写说明，AI 生成标题、标签和正文
+ * 一键成文：根据大纲和配图生成标题、标签和正文
  */
 function AIGeneratePanel({
   onGenerate,
@@ -1562,12 +1735,17 @@ function AIGeneratePanel({
   const [style, setStyle] = useState("casual");
   const [length, setLength] = useState("medium");
   const [images, setImages] = useState<{ src: string; caption: string }[]>([]);
+  const [reading, setReading] = useState(false);
+  const [describing, setDescribing] = useState(false);
   const [loading, setLoading] = useState(false);
+  const busy = loading || reading || describing;
   const [status, setStatus] = useState<{ ok: boolean; text: string } | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
 
   const addImages = async (files: FileList | null) => {
-    if (!files) return;
+    if (!files?.length || busy) return;
+    setReading(true);
+    setStatus(null);
     const room = 12 - images.length;
     try {
       const added = await Promise.all(
@@ -1579,12 +1757,43 @@ function AIGeneratePanel({
       setImages((prev) => [...prev, ...added]);
     } catch (e) {
       setStatus({ ok: false, text: e instanceof Error ? e.message : "图片读取失败" });
+    } finally {
+      setReading(false);
+    }
+  };
+
+  const describeImages = async () => {
+    const pending = images.filter(img => !img.caption.trim());
+    if (!pending.length || busy) return;
+    setDescribing(true);
+    setStatus(null);
+    try {
+      const res = await fetch("/api/ai", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "describe", images: pending }),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || data?.captions?.length !== pending.length) {
+        throw new Error(data?.error || "未能识别图片，请重试");
+      }
+      const captions: string[] = data.captions;
+      setImages(prev => prev.map(img => {
+        const index = pending.indexOf(img);
+        return index < 0 ? img : { ...img, caption: captions[index] };
+      }));
+      setStatus({ ok: true, text: `已补充 ${pending.length} 条图注，可直接修改。` });
+    } catch (e) {
+      setStatus({ ok: false, text: e instanceof Error ? e.message : "图片识别失败" });
+    } finally {
+      setDescribing(false);
     }
   };
 
   const submit = async () => {
-    if (!outline.trim()) {
-      setStatus({ ok: false, text: "先写几行大纲或要点吧" });
+    if (busy) return;
+    if (!outline.trim() && !images.length) {
+      setStatus({ ok: false, text: "请先添加图片或填写大纲" });
       return;
     }
     setLoading(true);
@@ -1606,14 +1815,14 @@ function AIGeneratePanel({
     `px-4 py-2 rounded-full text-sm font-black transition-colors ${
       active
         ? "bg-[var(--color-accent)] text-[var(--color-onyx)]"
-        : "bg-[#f3efe5]/10 text-[#f3efe5] hover:bg-[#f3efe5]/20"
+        : "bg-mist/10 text-mist hover:bg-mist/20"
     }`;
 
   return (
     <div className="space-y-5">
       <div>
         <label htmlFor="ai-outline" className="block text-sm font-black mb-2 text-[var(--color-accent)]">
-          大纲 / 要点
+          大纲 / 要点（有配图时可留空）
         </label>
         <textarea
           id="ai-outline"
@@ -1622,22 +1831,29 @@ function AIGeneratePanel({
           rows={5}
           maxLength={6000}
           placeholder={"例如：\n- 周末去了海边，天气很好\n- 在渔村吃了现捞的海鲜\n- 傍晚看日落，感觉压力被清空"}
-          className="w-full bg-[#f3efe5]/10 border-0 border-b-4 border-[var(--color-accent)] px-4 py-3 text-lg text-[#f3efe5] placeholder:text-[#f3efe5]/40 outline-none focus:bg-[#f3efe5]/15 resize-y"
+          className="w-full bg-mist/10 border-0 border-b-4 border-[var(--color-accent)] px-4 py-3 text-lg text-mist placeholder:text-mist/40 outline-none focus:bg-mist/15 resize-y"
         />
       </div>
 
       <div>
-        <div className="flex items-center justify-between mb-2">
+        <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
           <span className="text-sm font-black text-[var(--color-accent)]">
             配图（{images.length}/12）
           </span>
+          {images.length > 0 && (
+            <button type="button" onClick={describeImages}
+              disabled={busy || images.every(img => img.caption.trim())}
+              className="rounded-full bg-mist/10 px-4 py-2 text-sm font-black hover:bg-mist/20 disabled:opacity-50">
+              {describing ? "识别中…" : "识别图片"}
+            </button>
+          )}
           <button
             type="button"
             onClick={() => fileRef.current?.click()}
-            disabled={images.length >= 12}
-            className="px-4 py-2 rounded-full bg-[#f3efe5]/10 text-sm font-black hover:bg-[#f3efe5]/20 disabled:opacity-40"
+            disabled={busy || images.length >= 12}
+            className="px-4 py-2 rounded-full bg-mist/10 text-sm font-black hover:bg-mist/20 disabled:opacity-40"
           >
-            + 添加图片
+            {reading ? "读取中…" : "+ 添加图片"}
           </button>
           <input
             ref={fileRef}
@@ -1651,14 +1867,13 @@ function AIGeneratePanel({
             }}
           />
         </div>
-        {images.length === 0 ? (
-          <p className="text-sm text-[#f3efe5]/60">
-            可选。给每张图写一句话说明，AI 会把它放到最合适的段落。
-          </p>
-        ) : (
+        <p className="mb-3 text-sm text-mist/70">
+          「识别图片」只补全空白图注。也可直接看图成文。识别或生成时，相关配图将发送给 DeepSeek。
+        </p>
+        {images.length > 0 && (
           <ul className="grid gap-3 sm:grid-cols-2">
             {images.map((img, i) => (
-              <li key={i} className="flex gap-3 bg-[#f3efe5]/10 p-2">
+              <li key={i} className="flex gap-3 bg-mist/10 p-2">
                 {/* eslint-disable-next-line @next/next/no-img-element */}
                 <img src={img.src} alt={`图${i + 1}`} className="w-20 h-20 object-cover shrink-0" />
                 <div className="min-w-0 flex-1">
@@ -1667,14 +1882,17 @@ function AIGeneratePanel({
                     <button
                       type="button"
                       onClick={() => setImages((prev) => prev.filter((_, j) => j !== i))}
-                      className="text-[#f3efe5]/70 hover:text-[var(--color-primary)]"
+                      className="text-mist/70 hover:text-[var(--color-primary)]"
                       aria-label={`移除图${i + 1}`}
+                      disabled={busy}
                     >
                       移除
                     </button>
                   </div>
-                  <input
-                    type="text"
+                  <textarea
+                    aria-label={`图${i + 1}说明`}
+                    rows={2}
+                    disabled={busy}
                     value={img.caption}
                     maxLength={200}
                     onChange={(e) =>
@@ -1682,8 +1900,8 @@ function AIGeneratePanel({
                         prev.map((p, j) => (j === i ? { ...p, caption: e.target.value } : p))
                       )
                     }
-                    placeholder="这张图拍的是…"
-                    className="mt-1 w-full bg-transparent border-b-2 border-[#f3efe5]/40 py-1 text-sm text-[#f3efe5] placeholder:text-[#f3efe5]/40 outline-none focus:border-[var(--color-accent)]"
+                    placeholder="可手写说明或让 AI 识别"
+                    className="mt-1 w-full bg-transparent border-b-2 border-mist/40 py-1 text-sm text-mist placeholder:text-mist/40 outline-none focus:border-[var(--color-accent)]"
                   />
                 </div>
               </li>
@@ -1719,7 +1937,7 @@ function AIGeneratePanel({
         <button
           type="button"
           onClick={submit}
-          disabled={loading}
+          disabled={busy}
           className="px-8 py-3 rounded-full bg-[var(--color-accent)] text-[var(--color-onyx)] text-lg font-black disabled:opacity-50"
         >
           {loading ? "AI 写作中…" : "生成整篇文章"}
@@ -1776,7 +1994,7 @@ function AISelectionTools({
 
   return (
     <div>
-      <p className="mb-4 text-base text-[#f3efe5]/70">先在正文里选中一段文字，再选择操作。</p>
+      <p className="mb-4 text-base text-mist/70">先在正文里选中一段文字，再选择操作。</p>
       <div className="flex flex-wrap gap-3">
         {actions.map((action) => (
           <button

@@ -1,0 +1,74 @@
+.mini-player {
+  min-width:0; padding:1.25rem; border-radius:1.5rem;
+  background:var(--color-onyx); color:var(--color-mist);
+  box-shadow:5px 5px 0 var(--color-accent);
+}
+.mini-controls { display:flex; align-items:center; gap:.12rem; }
+.mini-controls button { display:grid; place-items:center; width:2.4rem; height:2.4rem; border-radius:50%; flex:none; }
+.mini-controls button:first-child { width:2.7rem; height:2.7rem; }
+.mini-controls button:first-child,.mini-controls button:is(:hover,:focus-visible) { color:var(--color-onyx); background:var(--color-accent); }
+.mini-track { margin-inline:.65rem .25rem; flex:1; min-width:0; line-height:1.4; }
+.mini-track > * { display:block; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.mini-track span { font-size:.8rem; opacity:.75; margin-top:.12rem; }
+.mini-detail { display:grid; grid-template-rows:1fr; }
+.mini-detail[inert] { grid-template-rows:0fr; opacity:0; }
+.mini-detail > div { min-height:0; overflow:hidden; }
+.mini-error { font-size:.85rem; margin-top:.5rem; }
+.music-progress { display:flex; gap:.75rem; align-items:center; padding-top:.4rem; font:700 .75rem/1 var(--font-mono); }
+.music-seek { flex:1; position:relative; height:2rem; }
+.music-ticks { display:flex; align-items:center; justify-content:space-between; height:100%; }
+.music-ticks i { flex:0 0 min(3px,1%); border-radius:2px; background:currentColor; opacity:.42; }
+.music-ticks [data-filled] { background:var(--color-accent); opacity:1; }
+.music-seek input { position:absolute; inset:0; width:100%; height:100%; opacity:0; cursor:pointer; }
+.music-seek input:disabled { cursor:default; }
+.music-seek:has(:focus-visible) { outline:2px solid var(--color-accent); outline-offset:1px; border-radius:4px; }
+@media (forced-colors:active) {
+  .music-ticks { display:none; }
+  .music-seek input { opacity:1; }
+}
+
+.mini-player {border-radius:0}
+.carry-player{position:fixed;bottom:1rem;right:1.4rem;width:min(26rem,calc(100vw - 2.8rem));z-index:35}
+.carry-player .mini-player{padding:.85rem 1rem}
+.carry-player>button{position:absolute;top:-1.1rem;right:-.7rem;background:var(--color-accent);color:var(--color-onyx);border-radius:50%;padding:.45rem}
+body:has(.carry-player:not([popover])) .site-footer{padding-bottom:10rem}
+@media(max-width:480px){.carry-player .mini-player{padding:.65rem}.mini-controls button{width:2rem}.mini-track{margin-inline:.35rem .1rem}}
+@media(prefers-reduced-motion:no-preference){
+.carry-player{animation:deck-in .34s var(--ui-ease)}
+.music-ticks i{transition:scale .22s,opacity .18s}
+.music-ticks i[data-filled]{scale:1 1.18}
+@keyframes deck-in{from{translate:0 100%;opacity:0}}
+}
+
+/* 保留页头播放器的占位，黑胶移动时不让原按钮重复显示。 */
+.about-masthead .mini-player[inert] {opacity:0}
+.about-masthead .mini-player[inert] .mini-disc {visibility:hidden}
+@media(prefers-reduced-motion:no-preference) {
+  .about-masthead .mini-player {transition:opacity .18s var(--motion-glide)}
+  body:has(.about-masthead) .floating-assistant {transition:bottom .32s var(--motion-glide)}
+}
+
+.player-dock {
+  position:fixed;z-index:35;right:clamp(1rem,3vw,2.5rem);bottom:calc(1.5rem + env(safe-area-inset-bottom));
+  width:3.6rem;aspect-ratio:1;display:grid;place-items:center;border-radius:50%;
+  background:var(--color-onyx);color:var(--color-onyx);box-shadow:0 5px 16px #0003;isolation:isolate;
+}
+.player-dock::before,.player-dock::after {content:"";position:absolute;border-radius:50%;z-index:-1}
+.player-dock::before {
+  inset:4%;background:repeating-radial-gradient(transparent 0 2px,#ffffff25 2px 3px),
+    conic-gradient(#101015,#555660 16%,#101015 27% 55%,#555660 69%,#101015 83%);
+}
+.player-dock::after {inset:25%;background:var(--color-accent)}
+.player-dock svg {width:29%;height:29%}
+body:has(.ui-drawer,dialog[open]) .player-dock {display:none}
+#home-player {
+  inset:auto clamp(1.5rem,3vw,2.5rem) calc(6.25rem + env(safe-area-inset-bottom)) auto;
+  width:min(26rem,calc(100vw - 3rem));margin:0;overflow:visible;background:transparent;border:0;padding:0;
+}
+@media(prefers-reduced-motion:no-preference) {
+  .player-dock[data-playing]::before {animation:deck-spin 4s linear infinite}
+  .player-dock::after {transition:scale .24s}
+  .player-dock:is(:hover,:focus-visible)::after {scale:1.16}
+  #home-player:popover-open {transform-origin:bottom right;animation:unpack-player .28s var(--motion-glide)}
+  @keyframes unpack-player {from{opacity:0;scale:.8;translate:0 .65rem}}
+}

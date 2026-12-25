@@ -46,6 +46,8 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "参数无效" }, { status: 400 });
   }
 
+  const questions = messages.filter(m => m.role === "user").map(m => m.content);
+  const shelf = typeof body.shelf === "string" ? body.shelf : undefined;
   const apiKey = process.env.DEEPSEEK_API_KEY;
   if (!apiKey) {
     return NextResponse.json(
@@ -66,7 +68,7 @@ export async function POST(req: NextRequest) {
       body: JSON.stringify({
         model,
         messages: [
-          { role: "system", content: await buildAgentSystemPrompt() },
+          { role: "system", content: await buildAgentSystemPrompt(questions, shelf) },
           ...messages,
         ],
         temperature: 0.5,

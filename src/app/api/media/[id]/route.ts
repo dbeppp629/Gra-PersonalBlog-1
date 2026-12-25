@@ -28,7 +28,12 @@ export async function DELETE(_req: Request, { params }: Ctx) {
   const denied = await requireStudio();
   if (denied) return denied;
   const { id } = await params;
-  return deleteMedia(id)
+  const removed = deleteMedia(id);
+  if (typeof removed === "object") return NextResponse.json({
+    error: "素材仍被文章、草稿或分享引用，请先替换引用（包括回收站中的内容）",
+    references: removed.references,
+  }, { status: 409 });
+  return removed
     ? NextResponse.json({ ok: true })
     : NextResponse.json({ error: "素材不存在" }, { status: 404 });
 }

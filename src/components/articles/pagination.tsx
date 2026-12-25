@@ -1,13 +1,5 @@
-/**
- * 分页组件 —— 杂志风
- *
- * 页码用衬线字 + 番茄红圆点
- * 当前页用柠檬黄高亮，而非方块
- */
-"use client";
-
 import Link from "next/link";
-import { cn } from "@/lib/utils";
+import styles from "./pagination.module.css";
 
 interface PaginationProps {
   currentPage: number;
@@ -47,70 +39,32 @@ export function Pagination({
   };
 
   const pages = getPageNumbers();
-  const hasPrev = currentPage > 1;
-  const hasNext = currentPage < totalPages;
+  function turn(direction: -1 | 1) {
+    const target = currentPage + direction;
+    const label = direction === -1 ? "上一页" : "下一页";
+    return target < 1 || target > totalPages ? (
+      <span className={styles.turn} aria-disabled="true">{label}</span>
+    ) : (
+      <Link className={styles.turn} rel={direction === -1 ? "prev" : "next"} href={getHref(target)}>
+        {label}
+      </Link>
+    );
+  }
 
   return (
-    <nav className="mt-10 pt-6 border-t border-[color:var(--color-line)]" aria-label="分页">
-      <div className="flex items-center justify-center gap-6">
-        {/* 上一页 */}
-        {hasPrev ? (
-          <Link
-            href={getHref(currentPage - 1)}
-            className="font-serif text-sm hover:text-[var(--color-primary)] transition-colors flex items-center gap-2"
-          >
-            <span className="w-2 h-2 bg-[var(--color-primary)] rotate-45" />
-            上一页
-          </Link>
+    <nav className={styles.folio} aria-label="文章分页">
+      {turn(-1)}
+      <div className={styles.numbers}>
+        {pages.map((page, index) => page === "..." ? (
+          <span key={"gap-" + index} aria-hidden="true">…</span>
         ) : (
-          <span className="font-serif text-sm text-[color:var(--color-line)] flex items-center gap-2 cursor-not-allowed">
-            <span className="w-2 h-2 bg-[color:var(--color-line)] rotate-45" />
-            上一页
-          </span>
-        )}
-
-        {/* 页码圆点 */}
-        <div className="flex items-center gap-3">
-          {pages.map((page, index) =>
-            page === "..." ? (
-              <span key={`dots-${index}`} className="text-[color:var(--color-line)] font-serif">
-                ···
-              </span>
-            ) : (
-              <Link
-                key={page}
-                href={getHref(page)}
-                aria-current={page === currentPage ? "page" : undefined}
-                className={cn(
-                  "flex items-center justify-center",
-                  page === currentPage
-                    ? "w-8 h-8 rounded-full bg-[var(--color-accent)] text-[var(--color-onyx)] font-serif font-bold text-sm"
-                    : "w-3 h-3 rounded-full bg-[color:var(--color-line)] hover:bg-[var(--color-primary)] transition-colors",
-                  page !== currentPage && "text-transparent" // 非当前页只显示圆点，不显示数字
-                )}
-              >
-                {page}
-              </Link>
-            )
-          )}
-        </div>
-
-        {/* 下一页 */}
-        {hasNext ? (
-          <Link
-            href={getHref(currentPage + 1)}
-            className="font-serif text-sm hover:text-[var(--color-primary)] transition-colors flex items-center gap-2"
-          >
-            下一页
-            <span className="w-2 h-2 bg-[var(--color-primary)] rotate-45" />
+          <Link key={page} href={getHref(page)} aria-label={"第 " + page + " 页"}
+            aria-current={page === currentPage ? "page" : undefined}>
+            {String(page).padStart(2, "0")}
           </Link>
-        ) : (
-          <span className="font-serif text-sm text-[color:var(--color-line)] flex items-center gap-2 cursor-not-allowed">
-            下一页
-            <span className="w-2 h-2 bg-[color:var(--color-line)] rotate-45" />
-          </span>
-        )}
+        ))}
       </div>
+      {turn(1)}
     </nav>
   );
 }

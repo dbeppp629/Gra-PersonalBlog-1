@@ -1,3 +1,6 @@
+import { session, tooFast } from "@/lib/server/guest";
+import { getDb } from "@/lib/server/db";
+import type { NextRequest } from "next/server";
 /**
  * 文章表情 API
  * GET  /api/emojis?slug=xxx   返回该表情累计 { emoji → count }
@@ -7,13 +10,12 @@
 import { NextResponse } from "next/server";
 import {
   VALID_EMOJIS,
-  decrementArticleEmoji,
-  incrementArticleEmoji,
+  voteEmoji,
   readArticleEmojis,
 } from "@/lib/server/store";
 import { getMergedArticleBySlug } from "@/lib/server/articles-server";
 
-export async function GET(request: Request) {
+export async function GET(request: NextRequest) {
   const url = new URL(request.url);
   const slug = url.searchParams.get("slug")?.trim();
   if (!slug) return NextResponse.json({ error: "缺少 slug" }, { status: 400 });
@@ -21,10 +23,13 @@ export async function GET(request: Request) {
   const stats = await readArticleEmojis(slug);
   const full: Record<string, number> = {};
   for (const e of VALID_EMOJIS) full[e] = stats[e] ?? 0;
-  return NextResponse.json({ slug, emojis: full });
+  const guest = session(request);
+  const voted = getDb().prepare("SELECT emoji FROM emoji_votes JOIN articles ON articles.id=articleId WHERE slug=? AND voter=?")
+    .all(slug,guest.id).map(row=>row.emoji);
+  return guest.attach(NextResponse.json({ slug, voted, emojis: full }));
 }
 
-export async function POST(request: Request) {
+export async function POST(request: NextRequest) {
   const body = await request.json().catch(() => null);
   const slug = typeof body?.slug === "string" ? body.slug.trim() : "";
   const emoji = typeof body?.emoji === "string" ? body.emoji : "";
@@ -40,14 +45,9 @@ export async function POST(request: Request) {
   const article = await getMergedArticleBySlug(slug);
   if (!article) return NextResponse.json({ error: "文章不存在" }, { status: 404 });
 
-  let newCount: number | null;
-  if (delta > 0) {
-    newCount = await incrementArticleEmoji(slug, emoji);
-  } else {
-    newCount = await decrementArticleEmoji(slug, emoji);
-  }
-
-  if (newCount === null) {
+  const guest = session(request);
+  if (tooFast(request,guest.id)) return NextResponse.json({error:"操作过快"},{status:429});
+  if (!voteEmoji(slug, guest.id, emoji, delta > 0)) {
     return NextResponse.json({ error: "表情保存失败" }, { status: 500 });
   }
 
@@ -55,5 +55,5 @@ export async function POST(request: Request) {
   const full: Record<string, number> = {};
   for (const e of VALID_EMOJIS) full[e] = stats[e] ?? 0;
 
-  return NextResponse.json({ ok: true, emoji, delta, count: newCount, emojis: full });
+  return guest.attach(NextResponse.json({ ok: true, emoji, delta, count: full[emoji], emojis: full }));
 }

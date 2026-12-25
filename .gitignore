@@ -27,3 +27,4 @@ yarn-error.log*
 
 # Trae 临时分享包
 .trae-html-share-packages/
+*.tsbuildinfo

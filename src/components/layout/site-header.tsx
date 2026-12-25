@@ -3,11 +3,16 @@
  */
 "use client";
 
-import { useEffect, useState } from "react";
-import Link from "next/link";
-import { usePathname, useRouter } from "next/navigation";
+import { Suspense, useEffect, useState, type MouseEvent } from "react";
+import { flushSync } from "react-dom";
+
+import {EditionLink, useEditionHistory} from "./edition-link";
+import { usePathname } from "next/navigation";
+import { useI18n } from "@/lib/i18n";
 import { useTheme } from "next-themes";
-import { Moon, Sun, Menu, MessageSquare, ShieldCheck, Mail } from "lucide-react";
+import { Moon, Sun, Menu } from "lucide-react";
+import { Activity } from "./activity";
+import { Favorites } from "./favorites";
 import { MobileSidebar } from "./mobile-sidebar";
 import { LanguageSwitcher } from "./language-switcher";
 import type { SidebarArticle } from "./site-sidebar";
@@ -15,142 +20,113 @@ import type { SidebarArticle } from "./site-sidebar";
 export function SiteHeader({
   sidebarArticles,
   sidebarTags,
-  studioUnreadCount,
 }: {
   /** 侧边栏数据（服务端 layout 注入，透传给移动端抽屉） */
   sidebarArticles: SidebarArticle[];
   sidebarTags: string[];
-  /** 工作台消息角标：未读评论数 */
-  studioUnreadCount: number;
 }) {
+  const { t } = useI18n();
   const { resolvedTheme, setTheme } = useTheme();
+
+  function toggleTheme(event: MouseEvent<HTMLButtonElement>) {
+    const root = document.documentElement;
+    if (root.hasAttribute("data-eclipse")) return;
+    const next = resolvedTheme === "dark" ? "light" : "dark";
+    if (!document.startViewTransition || matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      setTheme(next);
+      return;
+    }
+
+    // 键盘激活时没有指针坐标，从按钮中心展开。
+    const rect = event.currentTarget.getBoundingClientRect();
+    const x = event.detail ? event.clientX : rect.left + rect.width / 2;
+    const y = event.detail ? event.clientY : rect.top + rect.height / 2;
+    const radius = Math.hypot(Math.max(x, innerWidth - x), Math.max(y, innerHeight - y));
+    root.style.setProperty("--eclipse-origin", `${x}px ${y}px`);
+    root.style.setProperty("--eclipse-radius", `${Math.ceil(radius)}px`);
+    root.setAttribute("data-eclipse", "");
+    const transition = document.startViewTransition(() => {
+      flushSync(() => setTheme(next));
+    });
+    const cleanup = () => {
+      root.removeAttribute("data-eclipse");
+      root.style.removeProperty("--eclipse-origin");
+      root.style.removeProperty("--eclipse-radius");
+    };
+    transition.ready.catch(() => {}); // 切到后台时浏览器可跳过动画。
+    transition.finished.then(cleanup, cleanup);
+  }
+  useEditionHistory();
   const pathname = usePathname();
-  const router = useRouter();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [compact, setCompact] = useState(false);
   useEffect(() => {
-    const onScroll = () => setCompact(window.scrollY > 40);
+    // 固定导航高度，只在滚动越过阈值时更新阴影。
+    const onScroll = () => {
+      const y = window.scrollY;
+      setCompact(current => y > (current ? 24 : 40));
+    };
     onScroll();
     window.addEventListener("scroll", onScroll, { passive: true });
     return () => window.removeEventListener("scroll", onScroll);
   }, []);
-  /** 工作台各页（登录页除外）展示消息、安全、邮箱入口 */
-  const showStudioBar =
-    Boolean(pathname?.startsWith("/studio")) &&
-    !pathname?.startsWith("/studio/login");
-  const showStudioMessages = showStudioBar;
-  const showStudioSecurity = showStudioBar;
-  const showStudioMail = showStudioBar;
-  /** 移动端菜单（含文章时间轴）仅保留在新建文章页，其余工作台页面不展示 */
-  const showMobileMenu =
-    !pathname?.startsWith("/studio") ||
-    Boolean(pathname?.startsWith("/studio/editor"));
-
-  /** 回到工作台标签页时刷新未读角标 */
-  useEffect(() => {
-    if (!showStudioMessages) return;
-    const onFocus = () => router.refresh();
-    window.addEventListener("focus", onFocus);
-    return () => window.removeEventListener("focus", onFocus);
-  }, [showStudioMessages, router]);
+  const showMobileMenu = !pathname.startsWith("/studio");
 
   return (
     <div className="sticky top-0 z-40">
       <header data-home-header="" data-compact={compact ? "" : undefined} className="home-header w-full">
-        <div className="mx-auto flex max-w-[1320px] items-center justify-between gap-4 px-5 py-3 lg:px-10">
+        <div className="mx-auto flex max-w-[1320px] items-center justify-between gap-2 px-3 py-3 sm:gap-4 sm:px-5 lg:px-10">
           {/* 品牌字标 + 公开站导航 */}
           <div className="flex items-center gap-6">
-            <Link href="/" className="home-brand-title font-display text-2xl font-black leading-none tracking-tight">
+            <EditionLink href="/" className="home-brand-title font-display text-2xl max-[380px]:text-lg font-black leading-none tracking-tight">
               MOON<span className="home-brand-dot" aria-hidden="true" />
-            </Link>
+            </EditionLink>
             {!pathname?.startsWith("/studio") && (
               <nav className="nav-rail hidden items-center gap-1 text-base font-black sm:flex">
                 {[
                   ["/", "文章"],
                   ["/about", "关于我"],
                 ].map(([href, label]) => (
-                  <Link
+                  <EditionLink
                     key={href}
+                    aria-current={pathname === href ? "page" : undefined}
                     href={href}
-                    className={"nav-pill" + (pathname === href ? " is-active" : "")}
+                    className={"nav-pill" + ((pathname === href || (href === "/" && /^\/(articles|tags)\//.test(pathname))) ? " is-active" : "")}
                   >
-                    {label}
-                  </Link>
+                    <span>{label}</span>
+                  </EditionLink>
                 ))}
               </nav>
             )}
           </div>
 
           {/* 右侧操作区 */}
-          <div className="flex items-center gap-2">
-            <div className="flex items-center gap-2">
-              {!pathname?.startsWith("/studio") && <LanguageSwitcher />}
-              {/* 亮暗切换：放在操作区最左侧 */}
+          <div className="header-actions flex items-center gap-2">
+            <div className="flex items-center gap-1 sm:gap-2">
+              {!pathname.startsWith("/studio") && <>
+                <Suspense fallback={null}><Activity /></Suspense><Favorites />
+                <LanguageSwitcher />
+              </>}
               <button
-                onClick={() => setTheme(resolvedTheme === "dark" ? "light" : "dark")}
-                className="p-2 rounded-full bg-[var(--color-onyx)] text-white hover:bg-[var(--color-primary)] transition-colors"
-                aria-label="切换主题"
+                onClick={toggleTheme}
+                data-theme-toggle
+                className="header-icon transition-colors"
+                aria-label={t("switchTheme")}
               >
-                <Sun className="w-4 h-4 dark:hidden" />
-                <Moon className="hidden w-4 h-4 dark:block" />
+                <span className="theme-glyph block h-full">
+                  <Sun className="dark:hidden" />
+                  <Moon className="hidden dark:block" />
+                </span>
               </button>
-
-              {/* 工作台消息入口：紧挨深色模式切换右侧 */}
-              {showStudioMessages && (
-                <Link
-                  href="/studio/messages"
-                  className="relative p-2.5 rounded-full bg-[var(--color-onyx)] text-white hover:bg-[var(--color-primary)] transition-colors"
-                  aria-label={
-                    studioUnreadCount > 0
-                      ? `消息（${studioUnreadCount} 条未读）`
-                      : "消息"
-                  }
-                  title={
-                    studioUnreadCount > 0
-                      ? `${studioUnreadCount} 条未读消息`
-                      : "消息"
-                  }
-                >
-                  <MessageSquare className="w-4 h-4" />
-                  {studioUnreadCount > 0 && (
-                    <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-[var(--color-primary)] text-white text-[10px] font-bold flex items-center justify-center">
-                      {studioUnreadCount > 99 ? "99+" : studioUnreadCount}
-                    </span>
-                  )}
-                </Link>
-              )}
-
-              {/* 邮箱设置入口：紧挨安全设置左侧，仅工作台页面展示 */}
-              {showStudioMail && (
-                <Link
-                  href="/studio/mail"
-                  className="p-2.5 rounded-full bg-[var(--color-onyx)] text-white hover:bg-[var(--color-primary)] transition-colors"
-                  aria-label="邮箱设置"
-                  title="邮箱设置"
-                >
-                  <Mail className="w-4 h-4" />
-                </Link>
-              )}
-
-              {/* 安全设置入口：紧挨深浅色切换右侧，仅工作台页面展示 */}
-              {showStudioSecurity && (
-                <Link
-                  href="/studio/security"
-                  className="p-2.5 rounded-full bg-[var(--color-onyx)] text-white hover:bg-[var(--color-primary)] transition-colors"
-                  aria-label="安全设置"
-                  title="安全设置"
-                >
-                  <ShieldCheck className="w-4 h-4" />
-                </Link>
-              )}
 
               {showMobileMenu && (
                 <button
                   onClick={() => setMobileMenuOpen(true)}
-                  className="lg:hidden p-2.5 rounded-full bg-[var(--color-onyx)] text-white"
-                  aria-label="打开菜单"
+                  aria-expanded={mobileMenuOpen}
+                  className={(pathname==="/about"?"sm:hidden":"lg:hidden")+" header-icon transition-colors"}
+                  aria-label={t("openMenu")}
                 >
-                  <Menu className="w-4 h-4" />
+                  <Menu/>
                 </button>
               )}
             </div>
@@ -158,13 +134,14 @@ export function SiteHeader({
         </div>
       </header>
 
+
       {/* 移动端侧边栏抽屉 */}
       <MobileSidebar
         open={mobileMenuOpen}
         onClose={() => setMobileMenuOpen(false)}
         articles={sidebarArticles}
         tags={sidebarTags}
-        showAbout={pathname !== "/studio/editor"}
+        showAbout
         showHomeIntro={pathname === "/"}
       />
     </div>

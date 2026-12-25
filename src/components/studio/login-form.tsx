@@ -10,7 +10,7 @@
 "use client";
 
 import { useState } from "react";
-import { ArrowLeft, KeyRound, LockKeyhole, ShieldCheck } from "lucide-react";
+import { KeyRound, LockKeyhole, ShieldCheck } from "lucide-react";
 
 export function LoginForm({
   next,
@@ -87,9 +87,9 @@ export function LoginForm({
 
   return (
     <div className="flex items-center justify-center py-16 lg:py-24">
-      <div className="w-full max-w-md">
+      <div className="studio-login w-full max-w-md">
         <div className="mb-8">
-          <div className="mb-5 flex h-14 w-14 items-center justify-center rounded-full bg-[var(--color-onyx)]">
+          <div className="mb-5 flex h-14 w-14 items-center justify-center bg-[var(--color-onyx)]">
             {step === "totp" ? (
               <ShieldCheck className="w-6 h-6 text-[var(--color-accent)]" />
             ) : (
@@ -97,12 +97,7 @@ export function LoginForm({
             )}
           </div>
           <div>
-            <h1 className="font-display text-6xl font-black leading-none tracking-tight"><span className="marker-title">博主工作台</span></h1>
-            <p className="mt-4 text-base text-[color:var(--color-ink-soft)]/70">
-              {step === "totp"
-                ? "请输入验证器上的动态验证码"
-                : "请输入访问密码后继续"}
-            </p>
+            <h1 className="studio-heading"><span className="marker-title">博主工作台</span></h1>
           </div>
         </div>
 
@@ -127,7 +122,7 @@ export function LoginForm({
                 autoComplete="current-password"
                 autoFocus
                 maxLength={100}
-                className="w-full border-0 border-b-4 border-[var(--color-ink)] bg-[color:var(--color-line)]/20 px-4 py-3 text-lg outline-none focus:bg-[var(--color-accent)]/40 focus:border-[var(--color-primary)]"
+                className="ui-field"
                 required
               />
             </>
@@ -147,7 +142,7 @@ export function LoginForm({
                     setCode("");
                     setError("");
                   }}
-                  className="flex items-center gap-1 text-sm font-bold text-[color:var(--color-ink-soft)]/70 hover:text-[var(--color-primary)] transition-colors"
+                  className="flex items-center gap-1 text-sm font-bold text-ink-soft hover:text-[var(--color-primary)] transition-colors"
                 >
                   <KeyRound className="w-3 h-3" />
                   {useRecovery ? "改用动态码" : "使用恢复码"}
@@ -165,7 +160,7 @@ export function LoginForm({
                   autoFocus
                   spellCheck={false}
                   maxLength={11}
-                  className="w-full border-0 border-b-4 border-[var(--color-ink)] bg-[color:var(--color-line)]/20 px-4 py-3 text-lg outline-none focus:bg-[var(--color-accent)]/40 focus:border-[var(--color-primary)]"
+                  className="ui-field"
                   required
                 />
               ) : (
@@ -181,7 +176,7 @@ export function LoginForm({
                   autoComplete="one-time-code"
                   autoFocus
                   maxLength={6}
-                  className="w-full border-0 border-b-4 border-[var(--color-ink)] bg-[color:var(--color-line)]/20 px-4 py-3 text-lg outline-none focus:bg-[var(--color-accent)]/40 focus:border-[var(--color-primary)]"
+                  className="ui-field"
                   required
                 />
               )}
@@ -189,9 +184,8 @@ export function LoginForm({
               <button
                 type="button"
                 onClick={backToPassword}
-                className="mt-3 flex items-center gap-1 text-sm font-bold text-[color:var(--color-ink-soft)]/70 hover:text-[var(--color-primary)] transition-colors"
+                className="mt-3 flex items-center gap-1 text-sm font-bold text-ink-soft hover:text-[var(--color-primary)] transition-colors"
               >
-                <ArrowLeft className="w-3 h-3" />
                 返回上一步
               </button>
             </>
@@ -206,7 +200,7 @@ export function LoginForm({
             />
             <span>
               记住我（{sessionDays} 天）
-              <span className="block text-sm font-normal text-[color:var(--color-ink-soft)]/60">
+              <span className="block text-sm font-normal text-ink-soft">
                 不勾选时关闭浏览器即退出登录
               </span>
             </span>
@@ -221,7 +215,7 @@ export function LoginForm({
           <button
             type="submit"
             disabled={loading || (step === "password" ? !password : !code)}
-            className="mt-6 w-full px-6 py-4 rounded-full bg-[var(--color-accent)] text-[var(--color-onyx)] text-lg font-black transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+            className="studio-action studio-action-primary mt-6 w-full"
           >
             {loading
               ? "验证中…"
@@ -231,7 +225,7 @@ export function LoginForm({
           </button>
         </form>
 
-        <p className="mt-6 text-sm text-[color:var(--color-ink-soft)]/60">
+        <p className="mt-6 text-sm text-ink-soft">
           博客首页仍可公开访问，工作台仅博主本人可进入。
         </p>
       </div>

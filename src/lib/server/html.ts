@@ -2,10 +2,16 @@
  * 服务端富文本处理：在保留编辑器媒体能力的同时清除可执行内容。
  */
 import sanitizeHtml from "sanitize-html";
+import { editorFonts, editorSizes } from "@/lib/typography";
 
 /** 去掉 HTML 标签取纯文本（保持摘要与阅读时长的既有计算方式） */
 export function stripHtml(html: string): string {
   return html.replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim();
+}
+
+export function hasArticleBody(html: string) {
+  return !!stripHtml(html).replace(/&(?:nbsp|#160|#xA0);|[\s\u200b-\u200d\ufeff]/gi, "")
+    || /<(?:img|video|source|iframe)\b[^>]*\ssrc="[^"]+"/i.test(html);
 }
 
 /** 摘要：只取正文段落（跳过标题、列表），段落之间用空格连接，避免读起来像一团文字 */
@@ -22,7 +28,7 @@ export function sanitizeArticleHtml(html: string): string {
   return sanitizeHtml(html, {
     allowedTags: [
       "h1", "h2", "h3", "h4", "h5", "h6",
-      "p", "br", "hr", "div", "span",
+      "p", "br", "hr", "div", "span", "font",
       "strong", "b", "em", "i", "u", "s", "sub", "sup", "mark",
       "ul", "ol", "li", "blockquote", "pre", "code",
       "a", "img", "figure", "figcaption",
@@ -31,6 +37,14 @@ export function sanitizeArticleHtml(html: string): string {
     allowedAttributes: {
       "*": ["class", "title", "dir"],
       a: ["href", "name", "target", "rel"],
+      font: [
+        { name: "face", values: Object.keys(editorFonts) },
+        { name: "size", values: editorSizes.map((_, i) => String(i + 1)) },
+      ],
+      span: ["style"],
+      li: ["style"],
+      blockquote: ["style"],
+      pre: ["style"],
       img: ["src", "alt", "width", "height", "loading", "style"],
       div: ["style", "data-gallery"],
       p: ["style"],
@@ -84,6 +98,15 @@ export function sanitizeArticleHtml(html: string): string {
           /^(?:auto|-?\d+(?:\.\d+)?(?:px|rem|em|%)?)(?:\s+(?:auto|-?\d+(?:\.\d+)?(?:px|rem|em|%)?)){0,3}$/,
         ],
         "text-align": [/^(?:left|right|center|justify)$/],
+        "line-height": [/^(?:1\.25|1\.5|1\.75|2|2\.5)$/],
+        "margin-bottom": [/^(?:0|8|16|24|32|48)px$/],
+        "text-indent": [/^(?:0px|2em)$/],
+        clear: [/^both$/],
+        "font-weight": [/^(?:bold|normal|[4-9]00)$/],
+        "font-style": [/^italic$/],
+        "text-decoration": [/^(?:underline|line-through)$/],
+        "font-size": [/^(?:14|16|18|20|24|32|48)px$/],
+        "font-family": [/^(?:Microsoft YaHei|Noto Serif SC|KaiTi|FangSong|Bodoni Moda|JetBrains Mono)$/],
       },
     },
     // 图片只允许图片 DataURL；其他标签的 data: 不在各自协议白名单中

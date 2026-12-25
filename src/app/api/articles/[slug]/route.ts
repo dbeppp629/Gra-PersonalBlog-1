@@ -1,8 +1,8 @@
 /**
  * 单篇文章 API
  * GET /api/articles/[slug]      取合并后的单篇文章（编辑器加载用）
- * PUT /api/articles/[slug]      更新文章（mock 文章会保存为同 slug 的用户版本，即"覆盖"）
- * DELETE /api/articles/[slug]   删除文章（内置 mock 文章写删除标记后从列表隐藏）
+ * PUT /api/articles/[slug]      更新文章
+ * DELETE /api/articles/[slug]   软删除文章
  */
 import { NextResponse } from "next/server";
 import {
@@ -12,7 +12,7 @@ import {
 } from "@/lib/server/articles-server";
 import { writeUserArticle, deleteArticle } from "@/lib/server/store";
 import { requireStudio } from "@/lib/server/auth";
-import { sanitizeArticleHtml, stripHtml, makeExcerpt } from "@/lib/server/html";
+import { hasArticleBody, sanitizeArticleHtml, stripHtml, makeExcerpt } from "@/lib/server/html";
 import type { Article } from "@/lib/types";
 import { parseCover } from "@/lib/media-links";
 
@@ -25,7 +25,7 @@ export async function GET(_req: Request, { params }: Ctx) {
   const { slug } = await params;
   const article = await getMergedArticleBySlug(slug, true);
   if (!article) return NextResponse.json({ error: "文章不存在" }, { status: 404 });
-  return NextResponse.json({ article });
+  return NextResponse.json({ article, scheduled:isScheduled(article) });
 }
 
 export async function PUT(request: Request, { params }: Ctx) {
@@ -49,7 +49,7 @@ export async function PUT(request: Request, { params }: Ctx) {
     ? body.tags.map((t: unknown) => String(t).trim()).filter(Boolean).slice(0, 6)
     : undefined;
 
-  if (!title || !content) {
+  if (!title || !hasArticleBody(content)) {
     return NextResponse.json({ error: "标题和正文不能为空" }, { status: 400 });
   }
 

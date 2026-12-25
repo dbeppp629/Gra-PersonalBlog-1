@@ -8,7 +8,8 @@ import { DATA_DIR, getDb } from "@/lib/server/db";
 
 export const UPLOAD_DIR = path.join(DATA_DIR, "uploads");
 
-export type MediaKind = "image" | "video" | "audio";
+import { MEDIA_RULES, type MediaKind } from "../media-rules";
+export { MEDIA_RULES, type MediaKind };
 
 export interface MediaItem {
   id: string;
@@ -22,22 +23,6 @@ export interface MediaItem {
   createdAt: string;
   url: string;
 }
-
-/** 允许上传的类型与大小上限 */
-export const MEDIA_RULES: Record<MediaKind, { mimes: Record<string, string>; maxBytes: number }> = {
-  image: {
-    mimes: { "image/jpeg": "jpg", "image/png": "png", "image/webp": "webp", "image/gif": "gif" },
-    maxBytes: 15 * 1024 * 1024,
-  },
-  video: {
-    mimes: { "video/mp4": "mp4", "video/webm": "webm" },
-    maxBytes: 200 * 1024 * 1024,
-  },
-  audio: {
-    mimes: { "audio/mpeg": "mp3", "audio/mp4": "m4a", "audio/ogg": "ogg", "audio/wav": "wav" },
-    maxBytes: 40 * 1024 * 1024,
-  },
-};
 
 interface MediaRow {
   id: string;
@@ -118,11 +103,53 @@ export function updateMedia(id: string, patch: { caption?: string; inGallery?: b
   return true;
 }
 
-export function deleteMedia(id: string): boolean {
+export function hasMedia(url: string, kind: MediaKind) {
+  const item = getMediaByFilename(path.basename(url));
+  return !!item && item.kind === kind && item.url === url && fs.existsSync(path.join(UPLOAD_DIR, item.filename));
+}
+
+export type LibraryItem = MediaItem & {
+  references: { kind: string; title: string; deleted: boolean }[];
+};
+
+export function listLibrary(): LibraryItem[] {
+  const items = listMedia().map((item): LibraryItem => ({ ...item, references: [] }));
+  const byFile = new Map(items.map(item => [item.filename, item]));
+  // 一次扫描所有引用，包含定时文章、封面和回收站，不向客户端发送正文。
+  const sources = getDb().prepare(`
+    SELECT '文章' kind,title,deletedAt,content || ' ' || coalesce(coverImage,'') body FROM articles
+    UNION ALL SELECT '草稿',title,NULL,content FROM drafts
+    UNION ALL SELECT '分享',coalesce(nullif(title,''),text),deletedAt,url || ' ' || gallery || ' ' || attributes FROM shares
+  `);
+  for (const row of sources.iterate()) {
+    const files = String(row.body).matchAll(/\/api\/media\/file\/([\w-]+\.\w+)/g);
+    for (const name of new Set(Array.from(files, match => match[1]))) {
+      byFile.get(name)?.references.push({
+        kind: String(row.kind), title: String(row.title || "未命名"), deleted: !!row.deletedAt,
+      });
+    }
+  }
+  return items;
+}
+
+export function deleteMedia(id: string) {
   const db = getDb();
   const row = db.prepare("SELECT * FROM media WHERE id = ?").get(id) as MediaRow | undefined;
   if (!row) return false;
-  db.prepare("DELETE FROM media WHERE id = ?").run(id);
+  // 连同待恢复的数据一起保护，避免恢复后出现空白图片。
+  const url = mediaUrl(row.filename);
+  const removed = db.prepare(`DELETE FROM media WHERE id = ?
+    AND NOT EXISTS (SELECT 1 FROM articles WHERE instr(content,?) OR instr(coverImage,?))
+    AND NOT EXISTS (SELECT 1 FROM drafts WHERE instr(content,?))
+    AND NOT EXISTS (SELECT 1 FROM shares WHERE instr(url || ' ' || gallery || ' ' || attributes,?))`).run(id,url,url,url,url);
+  if (!removed.changes) {
+    const references = db.prepare(`
+      SELECT 'article' kind,slug id,title,deletedAt FROM articles WHERE instr(content,?) OR instr(coverImage,?)
+      UNION ALL SELECT 'draft',key,title,NULL FROM drafts WHERE instr(content,?)
+      UNION ALL SELECT 'share',id,coalesce(nullif(title,''),text),deletedAt FROM shares WHERE instr(url || ' ' || gallery || ' ' || attributes,?)
+    `).all(url,url,url,url);
+    return { references };
+  }
   fs.rmSync(path.join(UPLOAD_DIR, row.filename), { force: true });
   return true;
 }

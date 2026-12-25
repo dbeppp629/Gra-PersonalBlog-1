@@ -6,10 +6,8 @@
  */
 "use client";
 
-import { useState } from "react";
-import Link from "next/link";
-import { usePathname, useRouter } from "next/navigation";
-import { cn } from "@/lib/utils";
+import { useMemo, useState } from "react";
+import { SidebarResults } from "./sidebar-results";
 import type { SearchableArticle } from "./sidebar-search";
 
 interface SidebarTagsProps {
@@ -19,11 +17,39 @@ interface SidebarTagsProps {
   articles: SearchableArticle[];
 }
 
+const designs = ["ink","frame","highlight","stripe","stamp","frame","offset","fold"];
+// 保留首版的主题配色，其余标签按名称选版，增删或排序不会使邻居换色。
+const originals = new Map(Object.entries({
+  随笔:"ink", 周末:"frame", 海边:"highlight", 城市:"frame", 夜行:"stamp",
+  设计:"frame", 手作:"highlight", 声音:"frame", 日常:"stamp", 阅读:"frame"
+}));
+
+function motif(tag: string) {
+  if (/电影|影视|影院|cinema|^film$/i.test(tag)) return "film";
+  if (/摄影|相机|拍照|photo/i.test(tag)) return "photo";
+  if (/音乐|唱片|歌曲|music/i.test(tag)) return "record";
+  if (/旅行|旅游|出游|travel/i.test(tag)) return "ticket";
+  let hash = 0;
+  for (const char of tag.normalize("NFKC").toLowerCase()) {
+    hash = (Math.imul(hash, 31) + char.codePointAt(0)!) >>> 0;
+  }
+  return originals.get(tag) ?? designs[((hash ^ (hash >>> 8)) >>> 0) % designs.length];
+}
+
 export function SidebarTags({ tags, articles }: SidebarTagsProps) {
   /** 当前选中的标签（null = 未筛选） */
   const [active, setActive] = useState<string | null>(null);
-  const pathname = usePathname();
-  const router = useRouter();
+
+  // 只调整字号，不改变侧栏原有的阅读顺序。
+  const featured = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const article of articles) {
+      for (const tag of new Set(article.tags)) counts.set(tag, (counts.get(tag) ?? 0) + 1);
+    }
+    return new Set(tags.filter(tag => (counts.get(tag) ?? 0) > 1)
+      .sort((a, b) => (counts.get(b) ?? 0) - (counts.get(a) ?? 0))
+      .slice(0, Math.ceil(tags.length / 5)));
+  }, [tags, articles]);
 
   /** 命中当前标签的文章 */
   const filtered = active
@@ -32,64 +58,25 @@ export function SidebarTags({ tags, articles }: SidebarTagsProps) {
 
   return (
     <div>
-      {/* 标签云：点击即筛选，选中标签用柠檬黄高亮 */}
-      <div className="flex flex-wrap gap-1.5">
+      {/* 标签云：点击即筛选，选中标签使用主题色 */}
+      <div className="sidebar-tags">
         {tags.map((tag) => (
           <button
             key={tag}
+            aria-pressed={active === tag}
             onClick={() => setActive(active === tag ? null : tag)}
-            className={cn("side-tag", active === tag && "is-on")}
+            type="button"
+            className="article-tag"
+            data-motif={motif(tag)}
+            data-featured={featured.has(tag) || undefined}
           >
-            {tag}
+            <span>{tag}</span>
           </button>
         ))}
       </div>
 
       {/* 筛选结果：内联展示在标签下方 */}
-      {active && (
-        <div className="mt-3 rounded-2xl border border-[color:var(--color-line)] bg-[var(--color-paper)] overflow-hidden">
-          <div className="px-3 py-1.5 text-[10px] uppercase tracking-wider font-bold text-[var(--color-ink)] border-b border-[color:var(--color-line)]">
-            {active} · {filtered.length} 篇
-          </div>
-          {filtered.length === 0 ? (
-            <p className="px-3 py-3 text-xs text-[color:var(--color-ink-soft)]/60">
-              该标签下暂无文章
-            </p>
-          ) : (
-            <ul className="divide-y divide-[color:var(--color-line)]">
-              {filtered.map((a) => (
-                <li key={a.slug}>
-                  <Link
-                    href={`/articles/${a.slug}`}
-                    onClick={(e) => {
-                      // 新建文章页：打开该文章的编辑界面
-                      if (pathname?.startsWith("/studio/editor")) {
-                        e.preventDefault();
-                        router.push(
-                          `/studio/editor?slug=${encodeURIComponent(a.slug)}`
-                        );
-                        return;
-                      }
-                      // 工作台：不跳转，在页面内打开编辑窗口
-                      if (pathname?.startsWith("/studio")) {
-                        e.preventDefault();
-                        window.dispatchEvent(
-                          new CustomEvent("moon:open-article", { detail: { slug: a.slug } })
-                        );
-                      }
-                    }}
-                    className="group block px-3 py-2.5"
-                  >
-                    <div className="text-sm font-medium leading-snug text-[color:var(--color-ink-soft)] group-hover:text-[var(--color-primary)] transition-colors">
-                      {a.title}
-                    </div>
-                  </Link>
-                </li>
-              ))}
-            </ul>
-          )}
-        </div>
-      )}
+      {active && <SidebarResults key={active} kind="tag" tag={active} articles={filtered} />}
     </div>
   );
 }

@@ -11,10 +11,8 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { usePathname, useRouter } from "next/navigation";
+import { usePathname } from "next/navigation";
 import Link from "next/link";
-import { Trash2 } from "lucide-react";
-import { cn } from "@/lib/utils";
 import { TranslatedText } from "@/lib/i18n";
 
 /** 时间轴条目 */
@@ -29,45 +27,35 @@ interface TimelineEntry {
  */
 export function ScrollTimeline({ fallback }: { fallback: TimelineEntry[] }) {
   const pathname = usePathname();
-  const router = useRouter();
-  /** 博主工作台/编辑器：仅按当前编辑状态高亮，不做滚动跟随 */
-  const isDashboard = pathname?.startsWith("/studio");
-  /** 新建文章页：时间轴用于切换要编辑的文章 */
-  const isEditor = pathname?.startsWith("/studio/editor");
   /** 从页面 DOM 扫描出的条目；为空表示当前页面没有文章列表 */
   const [entries, setEntries] = useState<TimelineEntry[]>([]);
   /** 当前滚动到的文章 slug */
   const [activeSlug, setActiveSlug] = useState<string>("");
-  /** 博主页当前在内联编辑窗口中打开的文章 */
-  const [dashboardActiveSlug, setDashboardActiveSlug] = useState<string | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const itemRefs = useRef<Map<string, HTMLAnchorElement>>(new Map());
   /** 最近一次扫描到的条目（供滚动到底部的兜底逻辑使用） */
   const listRef = useRef<TimelineEntry[]>([]);
-  /**
-   * 上一次扫描到的卡片签名（slug 序列）
-   * 必须跨路由保留：详情页没有卡片时签名为空串，
-   * 若与列表页的签名比较用 effect 内局部变量，会因两者都"重置"而漏掉这次扫描，
-   * 导致残留列表页的条目和"滚动到底部高亮最后一篇"的兜底逻辑继续生效
-   */
-  const lastSigRef = useRef("");
+  const isList = pathname === "/" || pathname.startsWith("/tags/");
+  const currentArticleSlug = pathname.startsWith("/articles/")
+    ? decodeURIComponent(pathname.split("/")[2] ?? "")
+    : "";
+  const scrollTarget = currentArticleSlug || (isList ? activeSlug : "");
 
   // 路由变化时重新扫描页面文章卡片
   useEffect(() => {
+    if (!isList) return;
+    const main = document.querySelector("main");
+    if (!main) return;
+    let previous: HTMLElement[] | undefined;
     let observer: IntersectionObserver | null = null;
     /** DOM 变化后的防抖定时器 */
     let mutationTimer: ReturnType<typeof setTimeout> | null = null;
 
     /** 扫描 DOM，构建时间轴条目并重建可见性监听 */
     const scan = () => {
-      const cards = document.querySelectorAll<HTMLElement>("[data-article-slug]");
-
-      // 签名对比：卡片集合没变（比如只是时间轴自身重渲染）就直接跳过，避免重复建观察者
-      const sig = Array.from(cards)
-        .map((c) => c.dataset.articleSlug ?? "")
-        .join("|");
-      if (sig === lastSigRef.current) return;
-      lastSigRef.current = sig;
+      const cards = Array.from(main.querySelectorAll<HTMLElement>("[data-article-slug]"));
+      if (previous?.length === cards.length && cards.every((card, i) => card === previous?.[i])) return;
+      previous = cards;
 
       const list: TimelineEntry[] = [];
       cards.forEach((card) => {
@@ -112,7 +100,7 @@ export function ScrollTimeline({ fallback }: { fallback: TimelineEntry[] }) {
       if (mutationTimer) clearTimeout(mutationTimer);
       mutationTimer = setTimeout(scan, 80);
     });
-    mo.observe(document.body, { childList: true, subtree: true });
+    mo.observe(main, { childList: true, subtree: true });
 
     return () => {
       clearTimeout(firstScan);
@@ -120,34 +108,13 @@ export function ScrollTimeline({ fallback }: { fallback: TimelineEntry[] }) {
       mo.disconnect();
       observer?.disconnect();
     };
-  }, [pathname]);
+  }, [pathname, isList]);
 
-  // 同步工作台/编辑器中正在编辑的文章；关闭后取消高亮
+  // activeSlug 变化时，把时间轴容器滚动到对应条目位置
   useEffect(() => {
-    if (!isDashboard) {
-      setDashboardActiveSlug(null);
-      return;
-    }
-    // 新建文章页以 URL 中的 slug 为准，避免事件早于监听注册导致漏掉高亮
-    if (isEditor) {
-      setDashboardActiveSlug(
-        new URLSearchParams(window.location.search).get("slug")
-      );
-    }
-    const handler = (e: Event) => {
-      setDashboardActiveSlug(
-        (e as CustomEvent<{ slug: string | null }>).detail.slug
-      );
-    };
-    window.addEventListener("moon:editor-active-change", handler);
-    return () => window.removeEventListener("moon:editor-active-change", handler);
-  }, [isDashboard, isEditor]);
-
-  // activeSlug 变化时，把时间轴容器滚动到对应条目位置（仪表盘不需要）
-  useEffect(() => {
-    if (isDashboard || !activeSlug || !containerRef.current) return;
+    if (!scrollTarget || !containerRef.current) return;
     const container = containerRef.current;
-    const item = itemRefs.current.get(activeSlug);
+    const item = itemRefs.current.get(scrollTarget);
     if (!item) return;
     // 只滚动容器内部，不滚动页面。
     // 注意：item.offsetTop 的包含块是所在 li（li 是 relative），不能直接用；
@@ -157,12 +124,12 @@ export function ScrollTimeline({ fallback }: { fallback: TimelineEntry[] }) {
       container.getBoundingClientRect().top +
       container.scrollTop -
       container.clientHeight / 3;
-    container.scrollTo({ top: Math.max(0, targetTop), behavior: "smooth" });
-  }, [activeSlug, isDashboard]);
+    container.scrollTo({ top: Math.max(0, targetTop), behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth" });
+  }, [scrollTarget, entries]);
 
-  // 页面滚动到底部时兜底：判定区可能覆盖不到最后一篇，直接激活最后一条（仪表盘不需要）
+  // 页面滚动到底部时兜底：判定区可能覆盖不到最后一篇，直接激活最后一条
   useEffect(() => {
-    if (isDashboard) return;
+    if (!isList) return;
     const onScroll = () => {
       const atBottom =
         window.innerHeight + window.scrollY >=
@@ -173,125 +140,90 @@ export function ScrollTimeline({ fallback }: { fallback: TimelineEntry[] }) {
     };
     window.addEventListener("scroll", onScroll, { passive: true });
     return () => window.removeEventListener("scroll", onScroll);
-  }, [isDashboard]);
+  }, [isList]);
 
-  // 决定展示哪份数据：仪表盘始终用静态列表（左侧没有文章卡片，不需要滚动跟随）
-  const list = isDashboard ? fallback : entries.length > 0 ? entries : fallback;
-  const syncing = !isDashboard && entries.length > 0;
-
-  // 当前文章详情页的 slug（路径形如 /articles/xxx）
-  const currentArticleSlug = pathname.startsWith("/articles/")
-    ? decodeURIComponent(pathname.split("/")[2] ?? "")
-    : "";
-
-  // 文章详情页挂载后：把当前文章设为激活态，并滚到时间轴对应位置
+  // 决定展示哪份数据：详情页使用静态文章列表
+  const syncing = isList && entries.length > 0;
+  const list = syncing ? entries : fallback;
   useEffect(() => {
-    if (currentArticleSlug) setActiveSlug(currentArticleSlug);
-  }, [currentArticleSlug]);
-
+    const rail = containerRef.current;
+    if (!rail) return;
+    const track = rail.querySelector("ul")!;
+    let frame = 0;
+    let y: number | null = null;
+    let hovered: Element | null = null;
+    function draw() {
+      frame = 0;
+      if (y === null) return;
+      const top = track.getBoundingClientRect().top;
+      const title = track.querySelector("li:hover .tl-title");
+      const box = title !== hovered ? title?.getBoundingClientRect() : null;
+      if (box) {
+        track.style.setProperty("--line-top", (box.top - top - 3) + "px");
+        track.style.setProperty("--line-height", (box.height + 6) + "px");
+      }
+      hovered = title;
+      track.style.setProperty("--locator", (y - top) + "px");
+    }
+    function schedule() { if (!frame) frame = requestAnimationFrame(draw); }
+    function move(event: PointerEvent) {
+      if (event.pointerType === "touch") return;
+      y = event.clientY;
+      schedule();
+    }
+    function leave() {
+      y = null;
+      hovered = null;
+    }
+    rail.addEventListener("pointerleave", leave);
+    rail.addEventListener("pointermove", move);
+    rail.addEventListener("scroll", schedule);
+    return () => {
+      cancelAnimationFrame(frame);
+      rail.removeEventListener("pointerleave", leave);
+      rail.removeEventListener("pointermove", move);
+      rail.removeEventListener("scroll", schedule);
+    };
+  }, [list]);
   if (list.length === 0) return null;
 
   return (
-    <div
-      ref={containerRef}
-      className="relative max-h-[380px] overflow-y-auto scroll-smooth px-1"
-    >
-      <ul className="space-y-4">
-        {list.map((entry, index) => {
-          // 列表页跟随滚动、详情页高亮当前文章、博主页高亮正在编辑的文章
-          const isActive = isDashboard
-            ? dashboardActiveSlug === entry.slug
-            : syncing
-              ? activeSlug === entry.slug
-              : currentArticleSlug === entry.slug;
-          return (
-            <li key={entry.slug} className="tl-item relative pl-5 group/item">
-              {/* 连接下一篇的竖线：从当前圆点下方延伸到下一条目，最后一篇不画 */}
-              {index < list.length - 1 && (
-                <span className="absolute left-[5px] top-[17px] -bottom-4 w-px bg-[color:var(--color-line)]" />
-              )}
-
-              {/* 时间轴圆点：激活时番茄红放大 */}
-              <span
-                className={cn(
-                  "tl-dot absolute left-0 top-1.5 w-[11px] h-[11px] rounded-full transition-all duration-200",
-                  isActive
-                    ? "tl-dot-on bg-[var(--color-primary)] scale-125"
-                    : "bg-[color:var(--color-line)]"
+    <>
+      <div ref={containerRef} className="tl-index" data-flow>
+        <ul>
+          {list.map((entry, index) => {
+            const isActive = syncing
+                ? activeSlug === entry.slug
+                : currentArticleSlug === entry.slug;
+            const startsDay = entry.date !== list[index - 1]?.date;
+            const date = startsDay && entry.date.match(/^(\d{4})年(\d{1,2})月(\d{1,2})日$/);
+            return (
+              <li key={entry.slug} data-current={isActive || undefined}>
+                {startsDay && (
+                  <div className="tl-day" aria-hidden="true">
+                    {date ? `${date[1]}.${date[2].padStart(2, "0")}.${date[3].padStart(2, "0")}` : entry.date}
+                  </div>
                 )}
-              />
-              <div className="flex items-start gap-1">
-                <Link
-                  href={`/articles/${entry.slug}`}
-                  ref={(el) => {
-                    if (el) itemRefs.current.set(entry.slug, el);
-                  }}
-                  onClick={(e) => {
-                    // 新建文章页：切换到该文章的编辑界面
-                    if (isEditor) {
-                      e.preventDefault();
-                      router.push(
-                        `/studio/editor?slug=${encodeURIComponent(entry.slug)}`
-                      );
-                      return;
-                    }
-                    // 工作台页面：不跳转，派发事件打开编辑窗口
-                    if (isDashboard) {
-                      e.preventDefault();
-                      window.dispatchEvent(
-                        new CustomEvent("moon:open-article", { detail: { slug: entry.slug } })
-                      );
-                    }
-                  }}
-                  className="tl-link block group flex-1 min-w-0"
-                >
-                  <div
-                    className={cn(
-                      "text-[10px] uppercase tracking-wider font-semibold mb-0.5 transition-colors",
-                      isActive
-                        ? "text-[var(--color-primary)]"
-                        : "text-[color:var(--color-ink-soft)]/50"
-                    )}
-                  >
-                    {entry.date}
-                  </div>
-                  <div
-                    className={cn(
-                      "text-sm leading-snug transition-colors",
-                      isActive
-                        ? "font-bold text-[var(--color-ink)]"
-                        : "font-medium text-[color:var(--color-ink-soft)] group-hover:text-[var(--color-primary)]"
-                    )}
-                  >
-                    <TranslatedText text={entry.title} />
-                  </div>
-                </Link>
-
-                {/* 工作台/编辑器：悬停条目时显示删除按钮 */}
-                {isDashboard && (
-                  <button
-                    onClick={(e) => {
-                      e.preventDefault();
-                      e.stopPropagation();
-                      // 交给仪表盘处理（确认 + 删除 + 刷新）
-                      window.dispatchEvent(
-                        new CustomEvent("moon:delete-article", {
-                          detail: { slug: entry.slug, title: entry.title },
-                        })
-                      );
+                <div className="tl-row group/item" data-active={isActive || undefined}>
+                  <Link
+                    href={`/articles/${entry.slug}`}
+                    ref={(el) => {
+                      if (el) itemRefs.current.set(entry.slug, el);
+                      else itemRefs.current.delete(entry.slug);
                     }}
-                    className="shrink-0 mt-0.5 p-1 rounded opacity-0 group-hover/item:opacity-100 focus:opacity-100 text-[color:var(--color-ink-soft)]/50 hover:text-[var(--color-primary)] transition-opacity"
-                    title="删除文章"
-                    aria-label={`删除文章 ${entry.title}`}
+                    aria-current={isActive ? "location" : undefined}
+                    className="tl-link"
                   >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
-                )}
-              </div>
-            </li>
-          );
-        })}
-      </ul>
-    </div>
+                    <span className="tl-node" aria-hidden="true" />
+                    <span className="sr-only">{entry.date} </span>
+                    <span className="tl-title"><TranslatedText text={entry.title} /></span>
+                  </Link>
+                </div>
+              </li>
+            );
+          })}
+        </ul>
+      </div>
+    </>
   );
 }

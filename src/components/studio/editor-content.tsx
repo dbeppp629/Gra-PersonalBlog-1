@@ -5,9 +5,12 @@
  */
 "use client";
 
+import { StudioBackIcon } from "./studio-heading";
+import { useInitialLoad } from "./use-initial-load";
+
 import { useState, useEffect, useCallback, useRef } from "react";
 import Link from "next/link";
-import { ArrowLeft, Trash2, FileEdit, X } from "lucide-react";
+import { Trash2, FileEdit, X } from "lucide-react";
 import { useSearchParams, useRouter } from "next/navigation";
 import { RichTextEditor, type RichTextEditorHandle } from "@/components/editor/rich-text-editor";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
@@ -51,6 +54,7 @@ export function EditorContent() {
   const draftParam = searchParams.get("draft");
 
   /** 要编辑的文章（API 加载） */
+  const [published,setPublished]=useState(false);
   const [articleToEdit, setArticleToEdit] = useState<Article | null>(null);
   /** 已加载完成的文章 slug，避免切换时短暂显示上一篇内容 */
   const [loadedSlug, setLoadedSlug] = useState<string | null>(null);
@@ -74,11 +78,6 @@ export function EditorContent() {
   const [pendingDraftDelete, setPendingDraftDelete] = useState<string | null>(
     null
   );
-  /** 侧边栏时间轴中等待确认删除的文章 */
-  const [sidebarDelete, setSidebarDelete] = useState<{
-    slug: string;
-    title: string;
-  } | null>(null);
   /** 强制编辑器重挂载（用于切换草稿/清空时重建编辑器内部 state） */
   const [remountTick, setRemountTick] = useState(0);
   /**
@@ -91,7 +90,7 @@ export function EditorContent() {
   );
   /** 当前已载入到编辑器中的草稿键：null 表示编辑器显示空白/正式内容 */
   const [appliedDraftKey, setAppliedDraftKey] = useState<string | null>(
-    () => draftParam
+    () => draftParam || (searchParams.has("resume")?editSlug:null)
   );
 
   /** 拉取草稿列表 */
@@ -110,9 +109,7 @@ export function EditorContent() {
     }
   }, []);
 
-  useEffect(() => {
-    loadDrafts();
-  }, [loadDrafts]);
+  useInitialLoad(loadDrafts);
 
   useEffect(() => {
     if (!scheduled.length) return;
@@ -176,45 +173,27 @@ export function EditorContent() {
   // - ?slug=xxx：编辑文章，草稿键用 slug（不自动载入草稿）
   // - ?draft=xxx：打开一条新建文章草稿，自动载入
   // - 都没有：生成新的独立草稿键（空白编辑器）
-  const firstSyncRef = useRef(true);
-  useEffect(() => {
-    // 首次挂载时初始状态已经按 URL 初始化过，无需重复处理
-    if (firstSyncRef.current) {
-      firstSyncRef.current = false;
-      return;
-    }
-    if (editSlug) {
-      setDraftKey(editSlug);
-      setAppliedDraftKey((cur) => (cur && cur !== editSlug ? null : cur));
-    } else if (draftParam) {
-      setDraftKey(draftParam);
-      setAppliedDraftKey(draftParam);
-    } else {
-      setDraftKey(createDraftKey());
-      setAppliedDraftKey(null);
-    }
-  }, [editSlug, draftParam]);
-
-  // 切换文章（含关闭回新建）时重置编辑器相关状态；同一次保存后的地址切换保留“已保存”提示
-  useEffect(() => {
-    setSavedSlug((cur) => (!editSlug || cur === editSlug ? cur : null));
-    if (editSlug) setSaveError(null);
+  const [route, setRoute] = useState({ editSlug, draftParam });
+  if (route.editSlug !== editSlug || route.draftParam !== draftParam) {
+    setRoute({ editSlug, draftParam });
+    setDraftKey(editSlug || draftParam || createDraftKey());
+    setAppliedDraftKey(editSlug ? (appliedDraftKey === editSlug ? editSlug : null) : draftParam);
+    setSavedSlug(!editSlug || savedSlug === editSlug ? savedSlug : null);
+    setSaveError(null);
     setIsPreview(false);
-    setSidebarDelete(null);
-
-    if (!editSlug) {
-      setArticleToEdit(null);
-      setLoadedSlug(null);
-      return;
-    }
-
-    let cancelled = false;
+    setArticleToEdit(null);
     setLoadedSlug(null);
+  }
+
+  useEffect(() => {
+    if (!editSlug) return;
+    let cancelled = false;
     fetch(`/api/articles/${encodeURIComponent(editSlug)}`, { cache: "no-store" })
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
         if (cancelled) return;
         setArticleToEdit(data?.article ?? null);
+        setPublished(data?.scheduled===false);
         setLoadedSlug(editSlug);
       })
       .catch(() => {
@@ -225,28 +204,7 @@ export function EditorContent() {
     return () => {
       cancelled = true;
     };
-  }, [editSlug]);
-
-  // 向右侧时间轴同步当前编辑文章，用于高亮对应条目
-  useEffect(() => {
-    window.dispatchEvent(
-      new CustomEvent("moon:editor-active-change", {
-        detail: { slug: editSlug },
-      })
-    );
-  }, [editSlug]);
-
-  // 侧边栏时间轴发来“删除文章”事件：打开确认弹窗
-  useEffect(() => {
-    const handler = (e: Event) => {
-      const { slug, title } = (
-        e as CustomEvent<{ slug: string; title: string }>
-      ).detail;
-      setSidebarDelete({ slug, title });
-    };
-    window.addEventListener("moon:delete-article", handler);
-    return () => window.removeEventListener("moon:delete-article", handler);
-  }, []);
+  }, [editSlug, draftParam]);
 
   /**
    * 保存回调：真实写入服务端
@@ -290,8 +248,12 @@ export function EditorContent() {
   };
 
   const handlePublished = (draftCleanupFailed: boolean) => {
+    if(editSlug && published && !draftCleanupFailed){
+      router.replace("/studio/articles?updated="+encodeURIComponent(editSlug));
+      return;
+    }
     setSavedSlug(publishedSlugRef.current);
-    setSaveError(draftCleanupFailed ? "文章已发布，但草稿清理失败，请在草稿箱中手动删除" : null);
+    setSaveError(draftCleanupFailed ? "文章已保存，但草稿清理失败，请在草稿箱中手动删除" : null);
     setAppliedDraftKey(null);
     setArticleToEdit(null);
     setLoadedSlug(null);
@@ -324,36 +286,6 @@ export function EditorContent() {
     }
   };
 
-  /**
-   * 删除侧边栏中选中的文章（确认后调用）
-   * 删除当前正在编辑的文章时复用“删除并返回工作台”流程
-   */
-  const handleSidebarDelete = async () => {
-    const target = sidebarDelete;
-    setSidebarDelete(null);
-    if (!target) return;
-
-    if (target.slug === editSlug) {
-      await handleDelete();
-      return;
-    }
-
-    try {
-      const res = await fetch(`/api/articles/${encodeURIComponent(target.slug)}`, {
-        method: "DELETE",
-      });
-      if (!res.ok) {
-        setSaveError("删除失败，请重试");
-        return;
-      }
-      // 刷新服务端渲染的侧边栏/时间轴数据
-      loadDrafts();
-      router.refresh();
-    } catch {
-      setSaveError("网络错误，删除失败");
-    }
-  };
-
   const draftCount = drafts.length + scheduled.length;
 
   // 当前 URL 对应的文章数据：slug 未加载完成时保持为空，避免复用上一篇内容
@@ -364,40 +296,39 @@ export function EditorContent() {
     return <p className="text-sm text-[color:var(--color-ink-soft)]/50 py-10 text-center">加载文章…</p>;
   }
 
+  if (editSlug && !editorArticle) return <Link href="/studio/articles">文章不存在或加载失败，返回文章管理</Link>;
   return (
-    <div>
-      {/* 顶部操作栏 */}
-      <div className="flex items-center justify-between mb-6">
+    <div className="mx-auto max-w-5xl">
+      <h1 className="sr-only">{isPreview?"文章预览":editSlug?"编辑文章":"写文章"}</h1>
+      <div className="flex flex-wrap items-center justify-between gap-3 mb-6">
         {isPreview ? (
           // 预览中：返回 = 退出预览回到编辑界面
           <button
             onClick={() => setIsPreview(false)}
-            className="inline-flex items-center gap-1 text-sm text-[color:var(--color-ink-soft)]/60 hover:text-[var(--color-primary)] transition-colors"
+            className="folio-back"
           >
-            <ArrowLeft className="w-4 h-4" />
-            返回
+            <StudioBackIcon />返回
           </button>
         ) : (
           // 编辑中：返回 = 回到仪表盘
           <Link
-            href="/studio"
+            href={editSlug?"/studio/articles":"/studio"}
             onClick={async (event) => {
               event.preventDefault();
-              if (await editorRef.current?.saveForClose()) router.push("/studio");
+              if (await editorRef.current?.saveForClose()) router.push(editSlug?"/studio/articles":"/studio");
             }}
-            className="inline-flex items-center gap-1 text-sm text-[color:var(--color-ink-soft)]/60 hover:text-[var(--color-primary)] transition-colors"
+            className="folio-back"
           >
-            <ArrowLeft className="w-4 h-4" />
-            返回
+            <StudioBackIcon />{editSlug?"返回文章管理":"返回工作台"}
           </Link>
         )}
-        <span className="flex items-center gap-4 text-base font-black">
+        <span className="flex flex-wrap items-center gap-4 text-base font-black">
           {/* 关闭当前文章：客户端跳转回空白新建文章编辑器 */}
           {(editSlug || draftParam || appliedDraftKey) && (
             <button
               type="button"
               onClick={() => void closeEditor()}
-              className="inline-flex items-center gap-1 text-[color:var(--color-ink-soft)]/60 hover:text-[var(--color-primary)] transition-colors"
+              className="inline-flex items-center gap-1 text-ink-soft hover:text-[var(--color-primary)] transition-colors"
               title="关闭文章，回到空白编辑器"
             >
               <X className="w-4 h-4" />
@@ -409,7 +340,7 @@ export function EditorContent() {
           {editSlug && !isPreview && (
             <button
               onClick={() => setConfirmOpen(true)}
-              className="inline-flex items-center gap-1 text-[color:var(--color-ink-soft)]/60 hover:text-[var(--color-primary)] transition-colors"
+              className="inline-flex items-center gap-1 text-ink-soft hover:text-[var(--color-primary)] transition-colors"
             >
               <Trash2 className="w-4 h-4" />
               删除文章
@@ -420,12 +351,12 @@ export function EditorContent() {
           )}
           {savedSlug && !saveError && (
             <>
-              <span className="text-[var(--color-success)]">已保存！</span>
+              <span role="status" className="save-feedback text-[var(--color-success)]">已保存！</span>
               <Link
                 href={`/studio/preview/${encodeURIComponent(savedSlug)}`}
-                className="underline underline-offset-4 text-[var(--color-ink)]"
+                className="ui-text-action text-[var(--color-ink)]"
               >
-                查看效果 →
+                查看效果
               </Link>
             </>
           )}
@@ -437,7 +368,7 @@ export function EditorContent() {
               if (!showDrafts) loadDrafts();
               setShowDrafts((v) => !v);
             }}
-            className="inline-flex items-center gap-1 text-[color:var(--color-ink-soft)]/60 hover:text-[var(--color-primary)] transition-colors"
+            className="inline-flex items-center gap-1 text-ink-soft hover:text-[var(--color-primary)] transition-colors"
           >
             <FileEdit className="w-4 h-4" />
             草稿{draftCount > 0 ? `（${draftCount}）` : ""}
@@ -481,7 +412,7 @@ export function EditorContent() {
                     </div>
                   </div>
                   {article.slug === editSlug && (
-                    <span className="rounded-full bg-[var(--color-primary)] px-3 py-1 text-sm font-black text-white">当前</span>
+                    <span className="rounded-full bg-[var(--color-primary)] px-3 py-1 text-sm font-black text-primary-contrast">当前</span>
                   )}
                   <button
                     type="button"
@@ -503,7 +434,7 @@ export function EditorContent() {
                   <div className="min-w-0 flex-1">
                     <div className="text-lg font-black truncate">
                       {d.title || (
-                        <span className="text-[color:var(--color-ink-soft)]/60">（无标题）</span>
+                        <span className="text-ink-soft">（无标题）</span>
                       )}
                     </div>
                     <div className="text-sm text-[color:var(--color-ink-soft)]/70 mt-0.5">
@@ -520,7 +451,7 @@ export function EditorContent() {
 
                   <div className="shrink-0 flex items-center gap-2">
                     {d.key === draftKey && (
-                      <span className="rounded-full bg-[var(--color-primary)] px-3 py-1 text-sm font-black text-white">
+                      <span className="rounded-full bg-[var(--color-primary)] px-3 py-1 text-sm font-black text-primary-contrast">
                         当前
                       </span>
                     )}
@@ -539,7 +470,7 @@ export function EditorContent() {
                     <button
                       type="button"
                       onClick={() => setPendingDraftDelete(d.key)}
-                      className="p-2.5 rounded-full bg-[var(--color-onyx)] text-[var(--color-accent)] hover:bg-[var(--color-primary)] hover:text-white transition-colors"
+                      className="p-2.5 rounded-full bg-[var(--color-onyx)] text-[var(--color-accent)] hover:bg-[var(--color-primary)] dark:hover:text-primary-contrast hover:text-white transition-colors"
                       title={d.key === draftKey ? "删除当前草稿（清空自动保存内容）" : "删除草稿"}
                     >
                       <Trash2 className="w-4 h-4" />
@@ -564,7 +495,7 @@ export function EditorContent() {
         initialCover={editorArticle?.coverImage || ""}
         onSave={handleSave}
         onPublished={handlePublished}
-        publishOptions={{
+        publishOptions={editorArticle && published ? undefined : {
           publishedAt: editorArticle?.publishedAt,
           error: saveError,
           onOpen: () => setSaveError(null),
@@ -576,19 +507,14 @@ export function EditorContent() {
         restoreDraft={appliedDraftKey === draftKey}
       />
 
-      {/* 底部提示 */}
-      <p className="mt-6 text-sm text-[color:var(--color-ink-soft)]/70 text-center">
-        编辑内容每 5 秒自动保存为草稿，可在草稿箱中手动打开恢复。定时文章修改后需再次点击发布并确认定时，才会更新定时发布的内容。点击图片可调大小/环绕/裁剪，点击视频可剪辑/加章节。
-      </p>
-
       {/* 删除确认弹窗 */}
       <ConfirmDialog
         open={confirmOpen}
         title="删除文章"
         description={
           editorArticle
-            ? `确定删除《${editorArticle.title}》？删除后无法恢复。`
-            : "确定删除这篇文章？删除后无法恢复。"
+            ? `确定删除《${editorArticle.title}》？文章及其评论将隐藏，可在回收站恢复。`
+            : "确定删除这篇文章？文章及其评论将隐藏，可在回收站恢复。"
         }
         onCancel={() => setConfirmOpen(false)}
         onConfirm={() => {
@@ -610,18 +536,6 @@ export function EditorContent() {
         }}
       />
 
-      {/* 侧边栏删除文章确认弹窗 */}
-      <ConfirmDialog
-        open={!!sidebarDelete}
-        title="删除文章"
-        description={
-          sidebarDelete
-            ? `确定删除《${sidebarDelete.title}》？删除后无法恢复。`
-            : ""
-        }
-        onCancel={() => setSidebarDelete(null)}
-        onConfirm={handleSidebarDelete}
-      />
     </div>
   );
 }

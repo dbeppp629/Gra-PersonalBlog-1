@@ -1,21 +1,4 @@
-/**
- * SQLite 数据库连接与建表（仅服务端使用）
- *
- * 使用 Node.js 内置模块 node:sqlite（Node 22.5+ 提供，Node 24 已稳定）：
- * - 数据存储在标准 SQLite 文件 data/moon.db 中，可用任意 SQLite 工具查看
- * - 纯内置模块，无原生依赖，不需要额外安装驱动
- *
- * 表结构：
- * - articles          用户新建/编辑过的文章（同 slug 覆盖内置文章）
- * - article_stats     文章真实统计（浏览量、评分）
- * - article_daily_views 按天记录的浏览量（趋势图）
- * - drafts            草稿箱
- * - comments          访客评论
- * - comment_like_overrides  内置示例评论的点赞数（访客评论直接写 comments.likes）
- * - deleted_comments 被博主删除的评论标记
- * - deleted_articles  被删除的内置文章标记
- * - app_meta          一次性数据迁移标记
- */
+import { migrateArticles } from "./schema";
 import { DatabaseSync } from "node:sqlite";
 import fs from "node:fs";
 import path from "node:path";
@@ -126,19 +109,8 @@ function importLegacyJson(db: DatabaseSync) {
   }
 }
 
-/** 创建连接并建表 */
-function createDb(): DatabaseSync {
-  fs.mkdirSync(DATA_DIR, { recursive: true });
-  // 记录建库前文件是否存在：只有新建的库才需要导入旧 JSON 数据
-  const isNewDatabase = !fs.existsSync(DB_FILE);
-  const db = new DatabaseSync(DB_FILE);
-
-  // 多个进程（构建时的 worker、并发请求）可能同时访问，遇到锁时等待而不是直接报错
-  db.exec(`
-    PRAGMA busy_timeout = 5000;
-    PRAGMA journal_mode = DELETE;
-  `);
-
+/** v0 兼容层，保留旧 JSON 导入和历史列升级。 */
+function prepareLegacySchema(db: DatabaseSync) {
   db.exec(`
     CREATE TABLE IF NOT EXISTS articles (
       slug         TEXT PRIMARY KEY,
@@ -206,15 +178,6 @@ function createDb(): DatabaseSync {
       updatedAt TEXT NOT NULL
     );
 
-    CREATE TABLE IF NOT EXISTS comment_like_overrides (
-      id    TEXT PRIMARY KEY,
-      likes INTEGER NOT NULL
-    );
-
-    CREATE TABLE IF NOT EXISTS deleted_comments (
-      id TEXT PRIMARY KEY
-    );
-
     CREATE TABLE IF NOT EXISTS deleted_articles (
       slug TEXT PRIMARY KEY
     );
@@ -236,35 +199,8 @@ function createDb(): DatabaseSync {
     CREATE INDEX IF NOT EXISTS idx_mail_logs_created ON mail_logs (createdAt);
   `);
 
-  // 仅首次建库时导入旧 JSON 数据，避免每次启动都重复读写
-  if (isNewDatabase) importLegacyJson(db);
-  return db;
 }
-
-// 开发环境热更新会反复执行模块，缓存在 globalThis 上避免重复打开数据库
-const globalForDb = globalThis as unknown as {
-  moonDb?: DatabaseSync;
-  auxTablesReady?: boolean;
-  commentSchemaVersion?: number;
-  mailSchemaVersion?: number;
-  emojiSchemaVersion?: number;
-  seededViewsCleared?: boolean;
-  mediaSchemaReady?: boolean;
-  sharesSchemaReady?: boolean;
-};
-
-/** 评论表结构版本：新增列时递增，热更新后也能触发旧库迁移 */
-const COMMENT_SCHEMA_VERSION = 4;
-/** 文章表情表（替换旧星级评分） */
-const EMOJI_SCHEMA_VERSION = 1;
-
-/**
- * 已打开的连接不会重跑 createDb。旧库补建评论相关列与访客表。
- */
 function ensureCommentSchema(db: DatabaseSync) {
-  if ((globalForDb.commentSchemaVersion ?? 0) >= COMMENT_SCHEMA_VERSION) {
-    return;
-  }
   db.exec(`
     CREATE TABLE IF NOT EXISTS visitors (
       id        TEXT PRIMARY KEY,
@@ -302,103 +238,9 @@ function ensureCommentSchema(db: DatabaseSync) {
   if (!visitorColumns.some((column) => column.name === "email")) {
     db.exec("ALTER TABLE visitors ADD COLUMN email TEXT");
   }
-  globalForDb.commentSchemaVersion = COMMENT_SCHEMA_VERSION;
 }
 
-/**
- * 已打开的连接不会重跑 createDb。热更新后补建后加的表，避免旧进程缺表。
- */
-function ensureAuxTables(db: DatabaseSync) {
-  if (globalForDb.auxTablesReady) return;
-  db.exec(`
-    CREATE TABLE IF NOT EXISTS comment_like_overrides (
-      id    TEXT PRIMARY KEY,
-      likes INTEGER NOT NULL
-    );
-    CREATE TABLE IF NOT EXISTS deleted_comments (
-      id TEXT PRIMARY KEY
-    );
-    CREATE TABLE IF NOT EXISTS article_daily_views (
-      slug  TEXT NOT NULL,
-      day   TEXT NOT NULL,
-      views INTEGER NOT NULL DEFAULT 0,
-      PRIMARY KEY (slug, day)
-    );
-    CREATE INDEX IF NOT EXISTS idx_daily_views_day ON article_daily_views (day);
-
-    CREATE TABLE IF NOT EXISTS mail_logs (
-      id        TEXT PRIMARY KEY,
-      toEmail   TEXT NOT NULL,
-      subject   TEXT NOT NULL,
-      status    TEXT NOT NULL,
-      error     TEXT,
-      createdAt TEXT NOT NULL
-    );
-    CREATE INDEX IF NOT EXISTS idx_mail_logs_created ON mail_logs (createdAt);
-  `);
-  globalForDb.auxTablesReady = true;
-}
-
-/**
- * 已打开的连接不会重跑 createDb。热更新后补建邮件日志表，
- * 避免正在运行的进程缺少后加的表。
- */
-function ensureMailSchema(db: DatabaseSync) {
-  if ((globalForDb.mailSchemaVersion ?? 0) >= 1) return;
-  db.exec(`
-    CREATE TABLE IF NOT EXISTS mail_logs (
-      id        TEXT PRIMARY KEY,
-      toEmail   TEXT NOT NULL,
-      subject   TEXT NOT NULL,
-      status    TEXT NOT NULL,
-      error     TEXT,
-      createdAt TEXT NOT NULL
-    );
-    CREATE INDEX IF NOT EXISTS idx_mail_logs_created ON mail_logs (createdAt);
-  `);
-  globalForDb.mailSchemaVersion = 1;
-}
-
-/**
- * 一次性迁移：清零历史演示浏览量。
- * 旧版本把 mock / stats.json 里的示例数值当作浏览量基数，不是真实访问；
- * 清零后浏览量只由真实访问累计。
- */
-function ensureSeededViewsCleared(db: DatabaseSync) {
-  if (globalForDb.seededViewsCleared) return;
-  db.exec(`
-    CREATE TABLE IF NOT EXISTS app_meta (
-      key   TEXT PRIMARY KEY,
-      value TEXT NOT NULL
-    );
-  `);
-  const done = db
-    .prepare("SELECT 1 FROM app_meta WHERE key = ?")
-    .get("seeded_views_cleared");
-  if (!done) {
-    db.exec("BEGIN IMMEDIATE");
-    try {
-      db.prepare("UPDATE article_stats SET views = 0").run();
-      db.prepare("UPDATE articles SET views = 0").run();
-      db.prepare("INSERT INTO app_meta (key, value) VALUES (?, ?)").run(
-        "seeded_views_cleared",
-        new Date().toISOString()
-      );
-      db.exec("COMMIT");
-    } catch (err) {
-      db.exec("ROLLBACK");
-      throw err;
-    }
-  }
-  globalForDb.seededViewsCleared = true;
-}
-
-/**
- * 文章表情表（首次建库时也一并创建）。
- * 按 (slug, emoji) 聚合累计次数，单条记录即"有多少人对此文章打了这个 emoji"。
- */
 function ensureEmojiSchema(db: DatabaseSync) {
-  if ((globalForDb.emojiSchemaVersion ?? 0) >= EMOJI_SCHEMA_VERSION) return;
   db.exec(`
     CREATE TABLE IF NOT EXISTS article_emojis (
       slug  TEXT NOT NULL,
@@ -407,14 +249,12 @@ function ensureEmojiSchema(db: DatabaseSync) {
       PRIMARY KEY (slug, emoji)
     );
   `);
-  globalForDb.emojiSchemaVersion = EMOJI_SCHEMA_VERSION;
 }
 
 /**
  * 媒体相关表：素材库、影片、歌单（热更新后也能补建）
  */
 function ensureMediaSchema(db: DatabaseSync) {
-  if (globalForDb.sharesSchemaReady) return;
   db.exec(`
     CREATE TABLE IF NOT EXISTS media (
       id           TEXT PRIMARY KEY,
@@ -429,24 +269,6 @@ function ensureMediaSchema(db: DatabaseSync) {
     );
     CREATE INDEX IF NOT EXISTS idx_media_created ON media (createdAt);
 
-    CREATE TABLE IF NOT EXISTS films (
-      id        TEXT PRIMARY KEY,
-      title     TEXT NOT NULL,
-      note      TEXT NOT NULL DEFAULT '',
-      source    TEXT NOT NULL,
-      url       TEXT NOT NULL,
-      poster    TEXT NOT NULL DEFAULT '',
-      createdAt TEXT NOT NULL
-    );
-
-    CREATE TABLE IF NOT EXISTS tracks (
-      id        TEXT PRIMARY KEY,
-      neteaseId TEXT NOT NULL,
-      title     TEXT NOT NULL,
-      artist    TEXT NOT NULL DEFAULT '',
-      note      TEXT NOT NULL DEFAULT '',
-      createdAt TEXT NOT NULL
-    );
     CREATE TABLE IF NOT EXISTS shares (
       id        TEXT PRIMARY KEY,
       kind      TEXT NOT NULL,
@@ -457,43 +279,167 @@ function ensureMediaSchema(db: DatabaseSync) {
     );
     CREATE INDEX IF NOT EXISTS idx_shares_created ON shares (createdAt);
   `);
-
-  // 一次性迁移：把旧的相册 / 影片 / 歌单合并成“分享”
-  const migrated = db.prepare("SELECT value FROM app_meta WHERE key = 'shares_migrated'").get();
-  if (!migrated) {
-    db.exec(`
-      INSERT INTO shares (id, kind, text, url, title, createdAt)
-        SELECT id, 'image', caption, '/api/media/file/' || filename, '', createdAt
-        FROM media WHERE kind = 'image' AND inGallery = 1;
-      INSERT INTO shares (id, kind, text, url, title, createdAt)
-        SELECT id, CASE source WHEN 'local' THEN 'video' ELSE 'embed' END,
-               CASE WHEN note != '' THEN note ELSE title END, url, title, createdAt
-        FROM films;
-      INSERT INTO shares (id, kind, text, url, title, createdAt)
-        SELECT id, 'music', note, neteaseId,
-               CASE WHEN artist != '' THEN title || ' · ' || artist ELSE title END, createdAt
-        FROM tracks;
-      INSERT INTO app_meta (key, value) VALUES ('shares_migrated', '1');
-    `);
-  }
-  globalForDb.sharesSchemaReady = true;
 }
 
-/**
- * 获取数据库连接（懒加载）
- *
- * 延迟到真正读写数据时才连接，这样 Next.js 构建阶段
- * 加载路由模块不会触发建表与数据导入，避免多进程争抢数据库锁。
- */
-export function getDb(): DatabaseSync {
-  if (!globalForDb.moonDb) {
-    globalForDb.moonDb = createDb();
+function version(db: DatabaseSync) {
+  return db.prepare("PRAGMA user_version").get()!.user_version;
+}
+
+function createDb() {
+  fs.mkdirSync(DATA_DIR, { recursive: true });
+  const db = new DatabaseSync(DB_FILE);
+  try {
+    db.exec("PRAGMA busy_timeout=10000; PRAGMA foreign_keys=ON");
+    const current = version(db);
+    if (current === 3) return db;
+    if (current !== 0 && current !== 1 && current !== 2) throw new Error("不支持的数据库版本");
+    const hasTables = db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table'").get();
+    if (hasTables) {
+      db.prepare("VACUUM INTO ?").run(DB_FILE + ".v" + current + "-" + crypto.randomUUID() + ".bak");
+    }
+    db.exec("BEGIN IMMEDIATE");
+    // 其他 worker 可能已在等待写锁期间完成迁移。
+    if (version(db) === 0) {
+      // 未升级的旧库可能仍有独立的媒体或删除记录，避免静默丢失。
+      for (const table of ["films", "tracks", "deleted_comments", "comment_like_overrides"]) {
+        if (db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?").get(table)
+          && db.prepare(`SELECT 1 FROM ${table} LIMIT 1`).get()) {
+          throw new Error("请先使用旧版本迁移历史数据：" + table);
+        }
+      }
+      prepareLegacySchema(db);
+      ensureCommentSchema(db);
+      ensureEmojiSchema(db);
+      ensureMediaSchema(db);
+      if (!hasTables) importLegacyJson(db);
+      if (hasTables && !db.prepare("SELECT 1 FROM app_meta WHERE key='shares_migrated'").get()) {
+        db.exec(`INSERT OR IGNORE INTO shares (id, kind, text, url, title, createdAt)
+          SELECT id, 'image', caption, '/api/media/file/' || filename, '', createdAt
+          FROM media WHERE kind='image' AND inGallery=1`);
+      }
+      migrateArticles(db);
+    } else if (version(db) === 1) {
+      db.exec("ALTER TABLE comments ADD COLUMN deletedBy TEXT");
+      db.exec("UPDATE comments SET deletedBy=id WHERE deletedAt IS NOT NULL");
+    }
+    if (version(db) !== 3) db.exec(`
+      CREATE TABLE share_likes (
+        shareId TEXT NOT NULL REFERENCES shares(id) ON DELETE CASCADE,
+        visitorId TEXT NOT NULL,
+        PRIMARY KEY (shareId, visitorId)
+      );
+      CREATE TABLE share_comments (
+        id TEXT PRIMARY KEY,
+        shareId TEXT NOT NULL REFERENCES shares(id) ON DELETE CASCADE,
+        parentId TEXT,
+        nickname TEXT NOT NULL,
+        email TEXT,
+        content TEXT NOT NULL,
+        createdAt TEXT NOT NULL,
+        isAuthor INTEGER NOT NULL DEFAULT 0,
+        likes INTEGER NOT NULL DEFAULT 0,
+        UNIQUE (shareId, id),
+        FOREIGN KEY (shareId, parentId) REFERENCES share_comments(shareId, id) ON DELETE CASCADE
+      );
+      CREATE INDEX idx_share_comments_date ON share_comments(shareId, createdAt);
+      PRAGMA user_version=3;
+    `);
+    if (db.prepare("PRAGMA foreign_key_check").get()) throw new Error("外键检查失败");
+    db.exec("COMMIT");
+    return db;
+  } catch (error) {
+    db.close(); // SQLite 自动回滚未提交的事务
+    throw error;
   }
-  ensureAuxTables(globalForDb.moonDb);
-  ensureCommentSchema(globalForDb.moonDb);
-  ensureMailSchema(globalForDb.moonDb);
-  ensureSeededViewsCleared(globalForDb.moonDb);
-  ensureEmojiSchema(globalForDb.moonDb);
-  ensureMediaSchema(globalForDb.moonDb);
-  return globalForDb.moonDb;
+}
+
+const cache = globalThis as typeof globalThis & { moonDbV3?: DatabaseSync };
+let extensionsReady = false;
+export function getDb(): DatabaseSync {
+  const db = cache.moonDbV3 ??= createDb();
+  if (!extensionsReady) {
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS recent_browsers(key TEXT PRIMARY KEY,day TEXT NOT NULL);
+        CREATE INDEX IF NOT EXISTS recent_browsers_day ON recent_browsers(day);
+        CREATE TABLE IF NOT EXISTS content_samples(
+          session TEXT PRIMARY KEY,day TEXT NOT NULL,topic TEXT NOT NULL,mode TEXT NOT NULL,
+          seconds INTEGER NOT NULL,finished INTEGER NOT NULL,liked INTEGER NOT NULL,
+          commented INTEGER NOT NULL,opened INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS samples_day ON content_samples(day);
+        CREATE TABLE IF NOT EXISTS audience (
+          browser TEXT PRIMARY KEY, lastDay TEXT NOT NULL, returnDay TEXT, interactionDay TEXT
+        );
+        CREATE INDEX IF NOT EXISTS audience_day ON audience(lastDay);
+        CREATE TABLE IF NOT EXISTS activity(day TEXT,kind TEXT,label TEXT,n INTEGER,PRIMARY KEY(day,kind,label));
+        CREATE TABLE IF NOT EXISTS visitor_sessions (
+          digest TEXT PRIMARY KEY, visitorId TEXT NOT NULL, expires INTEGER NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS confirmed_readers (
+          email TEXT PRIMARY KEY COLLATE NOCASE, visitorId TEXT NOT NULL UNIQUE REFERENCES visitors(id) ON DELETE CASCADE
+        );
+        CREATE TABLE IF NOT EXISTS reader_tokens (
+          digest TEXT PRIMARY KEY, email TEXT NOT NULL, visitorId TEXT, topic TEXT, expires INTEGER NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS notification_mutes(email TEXT, topic TEXT, PRIMARY KEY(email,topic));
+        CREATE TABLE IF NOT EXISTS comment_options(id TEXT PRIMARY KEY, notify INTEGER, withdrawn INTEGER DEFAULT 0);
+        CREATE TABLE IF NOT EXISTS dismissed_comments(id TEXT PRIMARY KEY);
+        CREATE TABLE IF NOT EXISTS comment_review(id TEXT PRIMARY KEY, visitor TEXT, payload TEXT, createdAt INTEGER);
+        CREATE TABLE IF NOT EXISTS reader_blocks(visitor TEXT PRIMARY KEY, untilTime INTEGER);
+        CREATE TABLE IF NOT EXISTS emoji_votes(
+          articleId INTEGER REFERENCES articles(id) ON DELETE CASCADE, emoji TEXT, voter TEXT,
+          PRIMARY KEY(articleId,emoji,voter)
+        );
+        CREATE TABLE IF NOT EXISTS action_limits(bucket TEXT PRIMARY KEY, expires INTEGER, total INTEGER);
+        CREATE TABLE IF NOT EXISTS mail_queue (
+          id TEXT PRIMARY KEY, payload TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0,
+          dueAt INTEGER NOT NULL, leaseUntil INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE INDEX IF NOT EXISTS mail_due ON mail_queue(dueAt);
+        CREATE INDEX IF NOT EXISTS visitor_identity ON visitors(nickname, email COLLATE NOCASE);
+        CREATE TABLE IF NOT EXISTS article_comment_votes (
+          commentId TEXT REFERENCES comments(id) ON DELETE CASCADE, voter TEXT NOT NULL,
+          PRIMARY KEY(commentId,voter)
+        );
+        CREATE TABLE IF NOT EXISTS share_comment_votes (
+          commentId TEXT REFERENCES share_comments(id) ON DELETE CASCADE, voter TEXT NOT NULL,
+          PRIMARY KEY(commentId,voter)
+        );
+      `);
+      for (const [table, columns] of [
+        ["reader_tokens", ["codeHash TEXT", "failures INTEGER NOT NULL DEFAULT 0"]],
+        ["mail_logs", ["messageId TEXT", "smtpCode INTEGER"]],
+      ] as const) {
+        const existing = db.prepare("PRAGMA table_info(" + table + ")").all();
+        for (const column of columns) {
+          if (!existing.some(c => c.name === column.split(" ")[0])) db.exec("ALTER TABLE " + table + " ADD COLUMN " + column);
+        }
+      }
+      db.exec("CREATE INDEX IF NOT EXISTS reader_claims ON reader_tokens(visitorId) WHERE topic IS NULL");
+      for (const column of ["attributes TEXT NOT NULL DEFAULT '{}'","gallery TEXT NOT NULL DEFAULT '[]'","shelfOnly INTEGER NOT NULL DEFAULT 0","detail TEXT NOT NULL DEFAULT ''"]) {
+        if (!db.prepare("PRAGMA table_info(shares)").all().some(c=>c.name===column.split(" ")[0])) db.exec("ALTER TABLE shares ADD COLUMN "+column);
+      }
+      if (!db.prepare("PRAGMA table_info(share_comments)").all().some(c => c.name === "visitorId")) {
+        db.exec("ALTER TABLE share_comments ADD COLUMN visitorId TEXT REFERENCES visitors(id) ON DELETE SET NULL");
+      }
+      for (const [table, column] of [["shares","deletedAt"],["share_comments","deletedAt"],["share_comments","deletedBy"]]) {
+        if (!db.prepare(`PRAGMA table_info(${table})`).all().some(c => c.name === column)) {
+          db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} TEXT`);
+        }
+      }
+      // 移除旧库中已停用的操作历史触发器。
+      db.exec("DROP TRIGGER IF EXISTS share_update_log; DROP TRIGGER IF EXISTS article_update_log;");
+      for (const table of ["articles", "shares", "comments", "share_comments"]) {
+        db.exec(`DROP TRIGGER IF EXISTS ${table}_create_log; DROP TRIGGER IF EXISTS ${table}_trash_log;`);
+      }
+      db.exec("COMMIT");
+      extensionsReady = true;
+    } catch (error) {
+      db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+  return db;
 }

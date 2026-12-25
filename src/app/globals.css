@@ -2,7 +2,7 @@
  * 全局样式入口
  * TailwindCSS v4 使用 @import 而非 v3 的 @tailwind 指令
  *
- * 月光银蓝配色，搭配不规则星光背景。
+ * 日间纸张与夜间星空共用一套界面变量。
  */
 @import "tailwindcss";
 
@@ -14,6 +14,7 @@
   --color-primary: #e83a1b;
   --color-primary-hover: #b92a10;
   --color-primary-dark: #b92a10;
+  --color-print-accent: #b92a10;
   --color-primary-contrast: #ffffff;
 
   /* 月光酸黄：大面积高亮 */
@@ -25,9 +26,13 @@
 
   /* 永不翻转的深色，用于高亮色底上的文字 */
   --color-onyx: #0d0d12;
+  --color-mist: #f3efe5;
 
   /* 纸面：米白纸张 */
   --color-paper: #f3efe5;
+  --color-surface: #fffcf5;
+  --radius-panel: 4px;
+  --radius-field: 3px;
   --color-dot: #e2ddd0;
   --color-line: #cfc9b9;
 
@@ -78,18 +83,27 @@ body {
   transition: background-color 300ms, color 300ms;
 }
 
-.dark body {
-  --color-ink: #f3efe5;
-  --color-ink-soft: #cfcabd;
-  --color-paper: #09090d;
-  --color-dot: #1c1c22;
-  --color-line: #34343c;
-  --color-primary: #ff5a3c;
-  --color-primary-hover: #ff8a72;
-  --color-primary-dark: #ff8a72;
-  --color-primary-contrast: #0d0d12;
+.dark {
+  color-scheme: dark;
+  --color-ink: #dee5ef;
+  --color-ink-soft: #9ca9bc;
+  --color-mist: #dee5ef;
+  --color-paper: #10131c;
+  --color-surface: #191e2a;
+  --color-dot: #202737;
+  --color-line: #323c4e;
+  --color-accent: #9dbde0;
+  --color-accent-dark: #82a6cc;
+  --color-primary: #b4a5d5;
+  --color-primary-hover: #cabde9;
+  --color-primary-dark: #a392c6;
+  --color-print-accent: #483867;
+  --color-primary-contrast: #10131c;
   --color-danger: #ff8a93;
   --color-success: #6fd6a2;
+}
+
+.dark body {
   background-image: url("/starfield.svg");
   background-size: 1600px 1200px;
   background-position: top center;
@@ -101,8 +115,42 @@ body {
  * 工作台图表、编辑器、弹窗等卡片式容器统一使用
  */
 .ui-card {
-  background-color: color-mix(in srgb, var(--color-line) 14%, var(--color-paper));
-  border-radius: var(--radius-lg);
+  background-color: var(--color-surface);
+  border-radius: var(--radius-panel);
+}
+.ui-pill {
+  display:inline-flex;
+  align-items:center;
+  justify-content:center;
+  gap:.45rem;
+  padding:.55rem 1rem;
+  border:1.5px solid currentColor;
+  border-radius:999px;
+  font:800 .9rem/1.4 var(--font-sans);
+}
+.ui-pill:is(a,button):is(:hover,:focus-visible,[aria-current="page"],[aria-pressed="true"]) {
+  background:var(--color-accent);
+  color:var(--color-onyx);
+  border-color:var(--color-onyx);
+}
+.ui-field {
+  width:100%;
+  min-width:0;
+  padding:.8rem 1rem;
+  border:1px solid var(--color-line);
+  border-radius:var(--radius-field);
+  background:var(--color-surface);
+  color:var(--color-ink);
+  font:500 1rem/1.5 var(--font-sans);
+}
+.ui-field:focus {
+  outline:2px solid var(--color-ink);
+  outline-offset:1px;
+  border-color:transparent;
+}
+::selection {
+  background:var(--color-accent);
+  color:var(--color-onyx);
 }
 
 /**
@@ -138,30 +186,6 @@ body {
 .marker-red {
   background: var(--color-primary);
   color: var(--color-primary-contrast);
-}
-
-/**
- * === 全局悬浮反馈：浮起放大 ===
- * 全站所有按钮和可交互元素（链接、role=button）悬浮时轻微浮起；
- * 按钮额外放大一点，链接只上浮避免大块卡片缩放溢出。
- * 仅在支持精确悬浮的设备（鼠标）上启用，触屏不受影响。
- * transition-property 覆盖为超集（含原 color/background 等），保证原有变色动画不丢。
- */
-@media (hover: hover) and (pointer: fine) {
-  button:not(:disabled),
-  [role="button"],
-  a {
-    transition-property: transform, color, background-color, border-color, opacity, box-shadow;
-    transition-duration: 0.18s;
-    transition-timing-function: ease;
-  }
-  button:not(:disabled):hover,
-  [role="button"]:hover {
-    transform: translateY(-2px) scale(1.06);
-  }
-  a:hover {
-    transform: translateY(-2px);
-  }
 }
 
 /**
@@ -241,6 +265,21 @@ body {
 .article-content ol { list-style: decimal; }
 .article-content li { margin: 0.35rem 0; }
 
+#article-content .article-content :is(ul, ol) { padding-left: 1.35em; }
+#article-content .article-content li { margin-block: .4em; padding-left: .15em; }
+#article-content .article-content li::marker { color: var(--color-ink-soft); font-weight: 700; }
+#article-content .article-content blockquote {
+  margin: 1.75em auto;
+  padding: .25em 0 .25em 1.2em;
+  color: var(--color-ink);
+  border-left: 4px solid var(--color-primary);
+  font: 600 1.12em/1.7 var(--font-serif);
+  text-wrap: pretty;
+}
+#article-content .article-content blockquote > :first-child { margin-top: 0; }
+#article-content .article-content blockquote > :last-child { margin-bottom: 0; }
+#article-content [data-block-id] { scroll-margin-top: 6rem; }
+
 /** 引言块 */
 .article-content blockquote {
   border-left: 4px solid var(--color-primary);
@@ -278,12 +317,29 @@ body {
 
 .article-content a {
   color: var(--color-primary);
-  text-decoration: underline;
-  text-decoration-thickness: 2px;
-  text-underline-offset: 3px;
+  font-weight: 650;
   transition: color 150ms;
 }
 .article-content a:hover { color: var(--color-primary-hover); }
+
+.article-content .paragraph-marker {
+  display: inline-flex;
+  align-items: center;
+  gap: .25rem;
+  vertical-align: middle;
+  margin-inline-start: .45rem;
+  padding: .32rem .52rem;
+  background: var(--color-ink);
+  color: var(--color-paper);
+  font: 800 .9rem/1 var(--font-mono);
+  transition: background-color .18s, color .18s, box-shadow .18s;
+}
+.article-content .paragraph-marker::after { content: attr(data-count); }
+.article-content .paragraph-marker:is(:hover,:focus-visible) {
+  color: var(--color-onyx);
+  background: var(--color-accent);
+  box-shadow: 2px 2px var(--color-ink);
+}
 
 /* 段落评价：点击引用后定位并高亮原文段落 */
 .moon-anchor-highlight {
@@ -338,6 +394,24 @@ body {
   opacity: 0.7;
 }
 
+/* 浏览器原生富文本命令使用 1–7 档字号，避免随系统默认字号漂移。 */
+:is(.article-content, .prose-like) font[size="1"] { font-size: 14px; }
+:is(.article-content, .prose-like) font[size="2"] { font-size: 16px; }
+:is(.article-content, .prose-like) font[size="3"] { font-size: inherit; }
+:is(.article-content, .prose-like) font[size="4"] { font-size: 18px; }
+:is(.article-content, .prose-like) font[size="5"] { font-size: 24px; }
+:is(.article-content, .prose-like) font[size="6"] { font-size: 32px; }
+:is(.article-content, .prose-like) font[size="7"] { font-size: 48px; }
+:is(.article-content, .prose-like) font[face="Microsoft YaHei"] { font-family: var(--font-sans); }
+:is(.article-content, .prose-like) font[face="Noto Serif SC"] { font-family: var(--font-serif); }
+:is(.article-content, .prose-like) font[face="KaiTi"] { font-family: KaiTi, STKaiti, var(--font-serif); }
+:is(.article-content, .prose-like) font[face="FangSong"] { font-family: FangSong, STFangsong, var(--font-serif); }
+:is(.article-content, .prose-like) font[face="Bodoni Moda"] { font-family: var(--font-display); }
+:is(.article-content, .prose-like) font[face="JetBrains Mono"] { font-family: var(--font-mono); }
+:is(.article-content, .prose-like) { overflow-wrap: anywhere; }
+:is(.article-content, .prose-like) :is(p, div, h1, h2, h3, li, blockquote)[style*="font-weight"] b { font-weight: 900; }
+:is(.article-content, .prose-like) p[style*="margin-bottom"] + p { margin-top: 0; }
+
 /* 正文末尾清除浮动，避免环绕图片溢出到评分区 */
 .article-content::after {
   content: "";
@@ -369,7 +443,7 @@ body {
   transition: transform 150ms;
 }
 .chapter-dot:hover {
-  transform: translate(-50%, -50%) scale(1.4);
+  transform: translate(-50%, -50%) scale(1.15);
 }
 .chapter-list {
   display: flex;
@@ -382,7 +456,7 @@ body {
   border: 1px solid var(--color-line);
   border-radius: 999px;
   color: var(--color-ink-soft);
-  transition: all 150ms;
+  transition: color var(--ui-speed), background-color var(--ui-speed), border-color var(--ui-speed);
 }
 .chapter-item:hover {
   background: var(--color-accent);
@@ -390,7 +464,9 @@ body {
   color: var(--color-onyx);
 }
 
-.article-content hr {
+.article-content hr,
+.prose-like hr {
+  clear: both;
   border: none;
   border-top: 2px solid var(--color-line);
   margin: 2.5rem 0;
@@ -402,3 +478,10 @@ body {
 @media print {
   body { background: #fff; }
 }
+
+@media(prefers-reduced-motion:no-preference){
+.reaction-button svg {transition:transform .26s}
+.reaction-button:hover svg {transform:translateY(-2px) rotate(-8deg)}
+}
+
+.article-content :is(h2,h3){scroll-margin-top:6rem}

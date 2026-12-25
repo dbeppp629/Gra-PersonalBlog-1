@@ -1,17 +1,3 @@
-/**
- * 服务端数据访问层（仅在服务端使用）
- *
- * 使用 Node 内置 node:sqlite 访问 SQLite 数据库（表结构见 db.ts）：
- * - articles          用户新建/编辑过的文章
- * - article_stats     文章真实统计（浏览量、评分）
- * - drafts            草稿箱
- * - comments          访客评论
- * - comment_like_overrides  内置示例评论被点赞后的累计赞数
- * - deleted_comments  被博主删除的评论标记
- * - deleted_articles  被删除的内置文章标记
- *
- * 对外函数签名保持不变，上层 articles-server.ts 与 API 路由无需改动。
- */
 import { getDb } from "@/lib/server/db";
 import { sanitizeArticleHtml } from "@/lib/server/html";
 import type { Article, Comment } from "@/lib/types";
@@ -64,7 +50,7 @@ interface DraftRow {
   title: string;
   content: string;
   tags: string;
-  savedAt: number;
+  savedAt: string;
 }
 
 /** comments 表行结构 */
@@ -117,94 +103,86 @@ function toArticle(row: ArticleRow): Article {
 
 /* ---------- 用户文章 ---------- */
 
-/** 读取全部用户文章（slug → Article） */
-export async function readUserArticles(): Promise<Record<string, Article>> {
-  const db = getDb();
-  const rows = db.prepare("SELECT * FROM articles").all() as unknown as ArticleRow[];
-  const map: Record<string, Article> = {};
-  for (const row of rows) map[row.slug] = toArticle(row);
-  return map;
-}
-
-/** 保存（新建或覆盖）一篇用户文章 */
-export async function writeUserArticle(article: Article): Promise<void> {
-  const db = getDb();
-  db.prepare(
-    `INSERT INTO articles
-       (slug, title, excerpt, content, coverImage, tags, authorName, authorAvatar,
-        publishedAt, updatedAt, readingTime, views, rating, ratingCount, commentCount)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-     ON CONFLICT(slug) DO UPDATE SET
-       title = excluded.title,
-       excerpt = excluded.excerpt,
-       content = excluded.content,
-       coverImage = excluded.coverImage,
-       tags = excluded.tags,
-       authorName = excluded.authorName,
-       authorAvatar = excluded.authorAvatar,
-       publishedAt = excluded.publishedAt,
-       updatedAt = excluded.updatedAt,
-       readingTime = excluded.readingTime,
-       views = excluded.views,
-       rating = excluded.rating,
-       ratingCount = excluded.ratingCount,
-       commentCount = excluded.commentCount`
-  ).run(
-    article.slug,
-    article.title,
-    article.excerpt,
-    sanitizeArticleHtml(article.content),
-    article.coverImage ?? null,
-    JSON.stringify(article.tags),
-    article.author.name,
-    article.author.avatar ?? null,
-    article.publishedAt,
-    article.updatedAt ?? null,
-    article.readingTime,
-    article.views,
-    article.rating,
-    article.ratingCount,
-    article.commentCount
-  );
-}
-
-/** 读取已删除文章的 slug 列表（用于隐藏内置文章） */
-export async function readDeletedSlugs(): Promise<string[]> {
-  const db = getDb();
-  const rows = db.prepare("SELECT slug FROM deleted_articles").all() as unknown as {
-    slug: string;
-  }[];
-  return rows.map((r) => r.slug);
-}
-
-/**
- * 删除一篇文章
- * 删除用户文章或内置文章覆盖行，并统一写入删除标记，
- * 防止内置文章在覆盖行删除后重新出现。
- * 同一事务内清理关联的草稿与统计，保证一致性
- */
-export async function deleteArticle(slug: string): Promise<void> {
+export function transaction<T>(work: () => T): T {
   const db = getDb();
   db.exec("BEGIN IMMEDIATE");
   try {
-    db.prepare("DELETE FROM articles WHERE slug = ?").run(slug);
-    // 用户文章与内置文章的覆盖版本都记录删除标记，避免覆盖行删除后 mock 重新出现
-    db.prepare("INSERT OR IGNORE INTO deleted_articles (slug) VALUES (?)").run(slug);
-    db.prepare("DELETE FROM drafts WHERE key = ?").run(slug);
-    db.prepare("DELETE FROM article_stats WHERE slug = ?").run(slug);
+    const result = work();
     db.exec("COMMIT");
-  } catch (err) {
+    return result;
+  } catch (error) {
     db.exec("ROLLBACK");
-    throw err;
+    throw error;
   }
 }
 
-/* ---------- 草稿箱 ---------- */
+export async function readUserArticles(slug?: string): Promise<Record<string, Article>> {
+  const query = getDb().prepare(`
+    SELECT a.*,u.name AS authorName,nullif(u.avatar,'') AS authorAvatar,
+      s.views,s.rating,s.ratingCount,
+      (SELECT count(*) FROM comments WHERE articleId=a.id AND deletedAt IS NULL) AS commentCount,
+      (SELECT json_group_array(t.name ORDER BY r.position)
+        FROM article_tags r JOIN tags t ON t.id=r.tagId WHERE r.articleId=a.id) AS tags
+    FROM articles a JOIN users u ON u.id=a.authorId JOIN article_stats s ON s.articleId=a.id
+    WHERE a.deletedAt IS NULL ${slug === undefined ? "" : "AND a.slug=?"}`);
+  const rows = (slug === undefined ? query.all() : query.all(slug)) as unknown as ArticleRow[];
+  return Object.fromEntries(rows.map(row => [row.slug, toArticle(row)]));
+}
 
-/** 读取全部草稿 */
+export async function writeUserArticle(article: Article): Promise<void> {
+  const db = getDb();
+  transaction(() => {
+    const avatar = article.author.avatar ?? "";
+    db.prepare("INSERT OR IGNORE INTO users(name,avatar) VALUES (?,?)").run(article.author.name,avatar);
+    const row = db.prepare(`
+      INSERT INTO articles(slug,title,excerpt,content,coverImage,authorId,publishedAt,updatedAt,readingTime)
+      VALUES (?,?,?,?,?,(SELECT id FROM users WHERE name=? AND avatar=?),?,?,?)
+      ON CONFLICT(slug) DO UPDATE SET
+        title=excluded.title,excerpt=excluded.excerpt,content=excluded.content,
+        coverImage=excluded.coverImage,authorId=excluded.authorId,publishedAt=excluded.publishedAt,
+        updatedAt=excluded.updatedAt,readingTime=excluded.readingTime
+      WHERE articles.deletedAt IS NULL RETURNING id`)
+      .get(article.slug,article.title,article.excerpt,sanitizeArticleHtml(article.content),
+        article.coverImage ?? null,article.author.name,avatar,article.publishedAt,
+        article.updatedAt ?? null,article.readingTime);
+    if (!row) throw new Error("文章已删除");
+    db.prepare("INSERT OR IGNORE INTO article_stats(articleId,views,rating,ratingCount) VALUES (?,?,?,?)")
+      .run(row.id,article.views,article.rating,article.ratingCount);
+    db.prepare("DELETE FROM article_tags WHERE articleId=?").run(row.id);
+    const add = db.prepare("INSERT OR IGNORE INTO tags(name) VALUES (?)");
+    const link = db.prepare("INSERT INTO article_tags SELECT ?,id,? FROM tags WHERE name=?");
+    [...new Set(article.tags)].forEach((tag,index) => {
+      add.run(tag);
+      link.run(row.id,index,tag);
+    });
+    db.exec("DELETE FROM tags WHERE NOT EXISTS (SELECT 1 FROM article_tags WHERE tagId=tags.id)");
+  });
+}
+
+export function removeArticleTag(name: string): number {
+  const db = getDb();
+  return transaction(() => {
+    const result = db.prepare(`DELETE FROM article_tags WHERE tagId=(SELECT id FROM tags WHERE name=?)
+      AND articleId IN (SELECT id FROM articles WHERE deletedAt IS NULL)`).run(name);
+    db.prepare("DELETE FROM tags WHERE name=? AND NOT EXISTS (SELECT 1 FROM article_tags WHERE tagId=tags.id)").run(name);
+    return Number(result.changes);
+  });
+}
+
+export async function deleteArticle(slug: string): Promise<void> {
+  getDb().prepare("UPDATE articles SET deletedAt=? WHERE slug=? AND deletedAt IS NULL")
+    .run(new Date().toISOString(),slug);
+}
+
+export function restoreArticle(slug: string): boolean {
+  return !!getDb().prepare("UPDATE articles SET deletedAt=NULL WHERE slug=? AND deletedAt IS NOT NULL AND legacyStub=0")
+    .run(slug).changes;
+}
+
+/** 读取草稿 */
 export async function readDrafts(): Promise<Record<string, ServerDraft>> {
   const db = getDb();
-  const rows = db.prepare("SELECT * FROM drafts").all() as unknown as DraftRow[];
+  const rows = db.prepare("SELECT * FROM drafts WHERE NOT EXISTS (SELECT 1 FROM articles WHERE slug=drafts.key AND deletedAt IS NOT NULL AND legacyStub=0)").all() as unknown as DraftRow[];
   const map: Record<string, ServerDraft> = {};
   for (const row of rows) {
     map[row.key] = {
@@ -212,7 +190,7 @@ export async function readDrafts(): Promise<Record<string, ServerDraft>> {
       title: row.title,
       content: sanitizeArticleHtml(row.content),
       tags: parseTags(row.tags),
-      savedAt: row.savedAt,
+      savedAt: Date.parse(row.savedAt),
     };
   }
   return map;
@@ -234,7 +212,7 @@ export async function writeDraft(draft: ServerDraft): Promise<void> {
     draft.title,
     sanitizeArticleHtml(draft.content),
     JSON.stringify(draft.tags),
-    draft.savedAt
+    new Date(draft.savedAt).toISOString()
   );
 }
 
@@ -246,49 +224,17 @@ export async function deleteDraft(key: string): Promise<void> {
 
 /* ---------- 文章真实统计（浏览量 / 评分） ---------- */
 
-/** 读取全部文章统计（slug → 统计） */
-export async function readStats(): Promise<Record<string, ArticleStats>> {
+export async function bumpArticleViews(slug: string): Promise<ArticleStats | undefined> {
   const db = getDb();
-  const rows = db
-    .prepare("SELECT slug, views, rating, ratingCount FROM article_stats")
-    .all() as unknown as (ArticleStats & { slug: string })[];
-  const map: Record<string, ArticleStats> = {};
-  for (const row of rows) {
-    map[row.slug] = {
-      views: row.views,
-      rating: row.rating,
-      ratingCount: row.ratingCount,
-    };
-  }
-  return map;
-}
-
-/**
- * 浏览量 +1 并持久化
- * base 仅在表中还没有该文章时作为初始值；冲突时由 SQLite 原子递增，
- * 不覆盖并发写入的评分字段。
- */
-export async function bumpArticleViews(
-  slug: string,
-  base: ArticleStats
-): Promise<ArticleStats> {
-  const db = getDb();
-  const stats = db.prepare(
-    `INSERT INTO article_stats (slug, views, rating, ratingCount)
-     VALUES (?, ?, ?, ?)
-     ON CONFLICT(slug) DO UPDATE SET
-       views = article_stats.views + 1
-     RETURNING views, rating, ratingCount`
-  ).get(slug, base.views + 1, base.rating, base.ratingCount) as unknown as ArticleStats;
-
-  // 同步记录当天浏览量，供工作台趋势图按天聚合
-  db.prepare(
-    `INSERT INTO article_daily_views (slug, day, views)
-     VALUES (?, ?, 1)
-     ON CONFLICT(slug, day) DO UPDATE SET views = views + 1`
-  ).run(slug, formatDayKey(new Date()));
-
-  return stats;
+  return transaction(() => {
+    const row = db.prepare(`UPDATE article_stats SET views=views+1
+      WHERE articleId=(SELECT id FROM articles WHERE slug=? AND deletedAt IS NULL)
+      RETURNING articleId,views,rating,ratingCount`).get(slug);
+    if (!row) return undefined;
+    db.prepare(`INSERT INTO article_daily_views(articleId,day,views) VALUES (?,?,1)
+      ON CONFLICT(articleId,day) DO UPDATE SET views=views+1`).run(row.articleId,formatDayKey(new Date()));
+    return { views: Number(row.views), rating: Number(row.rating), ratingCount: Number(row.ratingCount) };
+  });
 }
 
 /** 读取 sinceDay（含）之后每天的浏览量合计（day → views） */
@@ -311,13 +257,16 @@ export async function readDailyViews(
 
 /* ---------- 访客评论 ---------- */
 
-/** 读取全部访客评论（slug → 评论数组，最新在前） */
-export async function readUserComments(): Promise<Record<string, Comment[]>> {
+/** 读取指定文章或全部访客评论（slug → 评论数组，最新在前） */
+export async function readUserComments(slug?: string): Promise<Record<string, Comment[]>> {
   const db = getDb();
-  const rows = db
-    .prepare("SELECT * FROM comments ORDER BY createdAt DESC")
-    .all() as unknown as CommentRow[];
-  const map: Record<string, Comment[]> = {};
+  const query = db
+    .prepare(`SELECT c.*,a.slug AS articleSlug,c.nicknameSnapshot AS nickname
+      FROM comments c JOIN articles a ON a.id=c.articleId
+      WHERE a.deletedAt IS NULL AND c.deletedAt IS NULL ${slug === undefined ? "" : "AND a.slug=?"}
+      ORDER BY c.createdAt DESC`);
+  const rows = (slug === undefined ? query.all() : query.all(slug)) as unknown as CommentRow[];
+  const map: Record<string, Comment[]> = Object.create(null);
   for (const row of rows) {
     const comment: Comment = {
       id: row.id,
@@ -339,31 +288,40 @@ export async function readUserComments(): Promise<Record<string, Comment[]>> {
 /** 删除一条访客评论及其回复，返回是否真的删除了评论本身 */
 export async function deleteUserComment(id: string): Promise<boolean> {
   const db = getDb();
-  const result = db.prepare("DELETE FROM comments WHERE id = ?").run(id);
-  if (Number(result.changes) === 0) return false;
-  db.prepare("DELETE FROM comments WHERE parentId = ?").run(id);
-  return true;
+  const result = db.prepare(`WITH RECURSIVE thread(id) AS (
+      SELECT id FROM comments WHERE id=? AND deletedAt IS NULL
+      UNION SELECT c.id FROM comments c JOIN thread t ON c.parentId=t.id WHERE c.deletedAt IS NULL
+    ) UPDATE comments SET deletedAt=?,deletedBy=? WHERE id IN thread`).run(id,new Date().toISOString(),id);
+  return !!result.changes;
 }
 
-/**
- * 给已入库的访客评论点赞（或取消点赞）。
- * @param delta +1 点赞，-1 取消（取消时不低于 0）
- * 评论不在 comments 表时返回 null（内置示例评论走覆盖表）。
- */
-export async function adjustUserCommentLike(
-  id: string,
-  delta: number
-): Promise<number | null> {
-  const db = getDb();
-  const clamped = Math.max(-1, Math.min(1, delta)); // 防止随意放大
-  const row = db
-    .prepare(
-      "UPDATE comments SET likes = MAX(0, likes + ?) WHERE id = ? RETURNING likes"
-    )
-    .get(clamped, id) as { likes: number } | undefined;
-  return row?.likes ?? null;
+export function restoreComment(id: string): boolean {
+  return !!getDb().prepare(`UPDATE comments SET deletedAt=NULL,deletedBy=NULL WHERE deletedBy=?
+    AND EXISTS (SELECT 1 FROM comments root JOIN articles a ON a.id=root.articleId
+      LEFT JOIN comments p ON p.id=root.parentId
+      WHERE root.id=? AND a.deletedAt IS NULL AND p.deletedAt IS NULL)`).run(id,id).changes;
 }
 
+/** 投票记录和计数同事务提交，重复请求返回原计数。 */
+export function setCommentLike(id: string, shareId: string | undefined, voter: string, liked: boolean) {
+  return transaction(() => {
+    const db = getDb();
+    const share = shareId !== undefined;
+    const row = share
+      ? db.prepare(`SELECT c.likes FROM share_comments c JOIN shares s ON c.shareId=s.id
+          WHERE c.id=? AND s.id=? AND c.deletedAt IS NULL AND s.deletedAt IS NULL`).get(id,shareId)
+      : db.prepare(`SELECT c.likes FROM comments c JOIN articles a ON c.articleId=a.id
+          WHERE c.id=? AND c.deletedAt IS NULL AND a.deletedAt IS NULL`).get(id);
+    if (!row) return null;
+    const votes = share ? "share_comment_votes" : "article_comment_votes";
+    const changed = liked
+      ? db.prepare(`INSERT OR IGNORE INTO ${votes}(commentId,voter) VALUES(?,?)`).run(id,voter)
+      : db.prepare(`DELETE FROM ${votes} WHERE commentId=? AND voter=?`).run(id,voter);
+    const count = Math.max(0, Number(row.likes) + (changed.changes ? liked ? 1 : -1 : 0));
+    if (changed.changes) db.prepare(`UPDATE ${share ? "share_comments" : "comments"} SET likes=? WHERE id=?`).run(count,id);
+    return count;
+  });
+}
 
 /** 读取访客上次使用的昵称（没有记录返回空串） */
 export async function readVisitorNickname(visitorId: string): Promise<string> {
@@ -384,11 +342,11 @@ export async function readVisitorEmail(visitorId: string): Promise<string> {
 }
 
 /** 记录/更新匿名访客最近使用的昵称与邮箱 */
-export async function upsertVisitor(
+export function upsertVisitor(
   visitorId: string,
   nickname: string,
   email?: string
-): Promise<void> {
+): void {
   const db = getDb();
   db.prepare(
     `INSERT INTO visitors (id, nickname, email, updatedAt)
@@ -407,9 +365,28 @@ export async function upsertVisitor(
 export async function readCommentEmail(id: string): Promise<string> {
   const db = getDb();
   const row = db
-    .prepare("SELECT email FROM comments WHERE id = ?")
+    .prepare("SELECT emailSnapshot AS email FROM comments WHERE id = ? AND deletedAt IS NULL")
     .get(id) as { email: string | null } | undefined;
   return row?.email ?? "";
+}
+
+/** 只使用由服务端会话确认的访客标识。 */
+function commentVisitor(comment: Comment, visitorId?: string, email?: string) {
+  if (comment.isAuthor || !email) return null;
+  const id = visitorId ?? crypto.randomUUID();
+  upsertVisitor(id, comment.nickname, email);
+  return id;
+}
+
+export function appendShareComment(shareId: string, comment: Comment, visitorId: string | undefined, email: string) {
+  return transaction(() => {
+    const visitor = commentVisitor(comment, visitorId, email);
+    getDb().prepare(`INSERT INTO share_comments
+      (id,shareId,parentId,nickname,email,content,createdAt,isAuthor,visitorId) VALUES (?,?,?,?,?,?,?,?,?)`)
+      .run(comment.id, shareId, comment.parentId ?? null, comment.nickname, email || null,
+        comment.content, comment.createdAt, comment.isAuthor ? 1 : 0, visitor);
+    return visitor;
+  });
 }
 
 /** 追加一条评论 */
@@ -417,31 +394,32 @@ export async function appendUserComment(
   comment: Comment,
   visitorId?: string,
   email?: string
-): Promise<void> {
+): Promise<string | null> {
   const db = getDb();
-  db.prepare(
-    `INSERT INTO comments (id, articleSlug, nickname, email, content, createdAt, likes, parentId, visitorId, quote, anchorId, isAuthor)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-  ).run(
-    comment.id,
-    comment.articleSlug,
-    comment.nickname,
-    email?.trim() || null,
-    comment.content,
-    comment.createdAt,
-    comment.likes,
-    comment.parentId ?? null,
-    visitorId ?? null,
-    comment.quote ?? null,
-    comment.anchorId ?? null,
-    comment.isAuthor ? 1 : 0
-  );
+  return transaction(() => {
+    const article = db.prepare("SELECT id FROM articles WHERE slug=? AND deletedAt IS NULL").get(comment.articleSlug);
+    if (!article) throw new Error("文章不存在");
+    if (comment.parentId && !db.prepare(
+      "SELECT 1 FROM comments WHERE id=? AND articleId=? AND deletedAt IS NULL"
+    ).get(comment.parentId,article.id)) throw new Error("父评论不存在");
+    const visitor = commentVisitor(comment, visitorId, email);
+    db.prepare(`INSERT INTO comments
+      (id,articleId,nicknameSnapshot,emailSnapshot,content,createdAt,likes,parentId,visitorId,quote,anchorId,isAuthor)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`).run(
+      comment.id,article.id,comment.nickname,email?.trim() || null,comment.content,comment.createdAt,
+      comment.likes,comment.parentId ?? null,visitor,comment.quote ?? null,comment.anchorId ?? null,
+      comment.isAuthor ? 1 : 0
+    );
+    return visitor;
+  });
 }
 
 /* ---------- 邮件发送日志 ---------- */
 
 /** 邮件发送日志条目 */
 export interface MailLogEntry {
+  messageId?: string;
+  smtpCode?: number;
   id: string;
   /** 收件人 */
   toEmail: string;
@@ -457,6 +435,8 @@ export interface MailLogEntry {
 
 /** mail_logs 表行结构 */
 interface MailLogRow {
+  messageId: string | null;
+  smtpCode: number | null;
   id: string;
   toEmail: string;
   subject: string;
@@ -469,28 +449,32 @@ interface MailLogRow {
 export async function appendMailLog(entry: MailLogEntry): Promise<void> {
   const db = getDb();
   db.prepare(
-    `INSERT INTO mail_logs (id, toEmail, subject, status, error, createdAt)
-     VALUES (?, ?, ?, ?, ?, ?)`
+    `INSERT INTO mail_logs (id, toEmail, subject, status, error, createdAt, messageId, smtpCode)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
   ).run(
     entry.id,
     entry.toEmail,
     entry.subject.slice(0, 200),
     entry.status,
     entry.error ? entry.error.slice(0, 500) : null,
-    entry.createdAt
+    entry.createdAt,
+    entry.messageId ?? null,
+    entry.smtpCode ?? null
   );
 }
 
 /** 读取最近的发送日志（最新在前） */
-export async function readMailLogs(limit = 30): Promise<MailLogEntry[]> {
+export async function readMailLogs(limit = 30,recipient="",status="",after=""): Promise<MailLogEntry[]> {
   const db = getDb();
   const rows = db
-    .prepare("SELECT * FROM mail_logs ORDER BY createdAt DESC LIMIT ?")
-    .all(limit) as unknown as MailLogRow[];
+    .prepare("SELECT * FROM mail_logs WHERE instr(lower(toEmail),lower(?))>0 AND (?='' OR status=?) AND createdAt>=? ORDER BY createdAt DESC LIMIT ?")
+    .all(recipient,status,status,after,limit) as unknown as MailLogRow[];
   return rows.map((row) => ({
     id: row.id,
     toEmail: row.toEmail,
     subject: row.subject,
+    messageId: row.messageId ?? undefined,
+    smtpCode: row.smtpCode ?? undefined,
     status: row.status === "sent" ? "sent" : "failed",
     error: row.error ?? undefined,
     createdAt: row.createdAt,
@@ -612,11 +596,24 @@ export type ArticleEmojis = Record<string, number>;
 /** 合法表情白名单（与组件保持一致，防脏数据） */
 export const VALID_EMOJIS = ["👍", "❤️", "😂", "🤔", "😢", "🔥"];
 
-/** 读取某篇文章的所有表情累计 */
+/** 同一访客重复点击时，仅在投票状态变化后更新总数。 */
+export function voteEmoji(slug: string, voter: string, emoji: string, add: boolean) {
+  return transaction(() => {
+    const db = getDb();
+    const row = db.prepare("SELECT id FROM articles WHERE slug=? AND deletedAt IS NULL").get(slug);
+    if (!row || !VALID_EMOJIS.includes(emoji)) return false;
+    const result = db.prepare(add ? "INSERT OR IGNORE INTO emoji_votes VALUES(?,?,?)" :
+      "DELETE FROM emoji_votes WHERE articleId=? AND emoji=? AND voter=?").run(row.id,emoji,voter);
+    if (result.changes) db.prepare(`INSERT INTO article_emojis VALUES(?,?,?)
+      ON CONFLICT(articleId,emoji) DO UPDATE SET count=max(0,count+?)`).run(row.id,emoji,add ? 1 : 0,add ? 1 : -1);
+    return true;
+  });
+}
+
 export async function readArticleEmojis(slug: string): Promise<ArticleEmojis> {
   const db = getDb();
   const rows = db
-    .prepare("SELECT emoji, count FROM article_emojis WHERE slug = ?")
+    .prepare("SELECT emoji, count FROM article_emojis WHERE articleId=(SELECT id FROM articles WHERE slug=? AND deletedAt IS NULL)")
     .all(slug) as unknown as { emoji: string; count: number }[];
   const map: ArticleEmojis = {};
   for (const row of rows) {
@@ -627,41 +624,36 @@ export async function readArticleEmojis(slug: string): Promise<ArticleEmojis> {
   return map;
 }
 
-/** 给某篇文章 +1 一个表情（upsert，自动原子递增） */
-export async function incrementArticleEmoji(
-  slug: string,
-  emoji: string
-): Promise<number | null> {
-  if (!VALID_EMOJIS.includes(emoji)) return null;
-  const db = getDb();
-  const row = db
-    .prepare(
-      `INSERT INTO article_emojis (slug, emoji, count)
-       VALUES (?, ?, 1)
-       ON CONFLICT(slug, emoji) DO UPDATE SET count = article_emojis.count + 1
-       RETURNING count`
-    )
-    .get(slug, emoji) as { count: number } | undefined;
-  return row?.count ?? null;
-}
-
-/**
- * 给某篇文章 -1 一个表情（取消）。
- * 不允许 count 跌破 0；减到 0 时保留该主键记录（count=0）。
- */
-export async function decrementArticleEmoji(
-  slug: string,
-  emoji: string
-): Promise<number | null> {
-  if (!VALID_EMOJIS.includes(emoji)) return null;
-  const db = getDb();
-  const row = db
-    .prepare(
-      `UPDATE article_emojis
-       SET count = MAX(0, count - 1)
-       WHERE slug = ? AND emoji = ?
-       RETURNING count`
-    )
-    .get(slug, emoji) as { count: number } | undefined;
-  return row?.count ?? null; // 没记录时返回 null（说明没人投过）
+/** 整批校验后再修改，避免覆盖未提交的修改稿。 */
+export function batchArticleTag(slugs:string[], tag:string, remove:boolean) {
+  if (!Array.isArray(slugs) || !slugs.length || slugs.some(s=>typeof s!=="string" || !s)
+    || new Set(slugs).size!==slugs.length || typeof tag!=="string" || !tag.trim() || tag.length>60
+    || typeof remove!=="boolean") return {error:"请选择文章并填写有效标签"};
+  tag=tag.trim();
+  const db=getDb();
+  return transaction(()=>{
+    const lookup=db.prepare("SELECT a.id, d.key draft, count(r.tagId) n, max(r.position) pos, "+
+      "max(t.name=?) present FROM articles a LEFT JOIN drafts d ON d.key=a.slug "+
+      "LEFT JOIN article_tags r ON a.id=r.articleId LEFT JOIN tags t ON r.tagId=t.id "+
+      "WHERE a.slug=? AND a.deletedAt IS NULL GROUP BY a.id");
+    const edits=[];
+    for(const slug of slugs){
+      const row=lookup.get(tag,slug);
+      if(!row)return {error:"文章列表已变化，请刷新后重试"};
+      if(!!row.present!==remove)continue;
+      if(row.draft)return {error:"选中文章有未提交的修改稿，请先处理修改稿"};
+      if(!remove && Number(row.n)>=6)return {error:"选中文章已达 6 个标签上限，本次未修改"};
+      edits.push(row);
+    }
+    if(!edits.length)return {count:0};
+    if(!remove)db.prepare("INSERT OR IGNORE INTO tags(name) VALUES(?)").run(tag);
+    const add=db.prepare("INSERT INTO article_tags SELECT ?,id,? FROM tags WHERE name=?");
+    const unlink=db.prepare("DELETE FROM article_tags WHERE articleId=? AND tagId=(SELECT id FROM tags WHERE name=?)");
+    for(const row of edits){
+      if(remove)unlink.run(row.id,tag);
+      else add.run(row.id,Number(row.pos??-1)+1,tag);
+    }
+    if(remove)db.prepare("DELETE FROM tags WHERE name=? AND NOT EXISTS (SELECT 1 FROM article_tags WHERE tagId=tags.id)").run(tag);
+    return {count:edits.length};
+  });
 }

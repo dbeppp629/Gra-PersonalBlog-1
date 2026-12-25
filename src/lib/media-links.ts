@@ -9,10 +9,27 @@ export function parseCover(value: unknown): string | undefined {
   return v.startsWith("/api/media/file/") || /^https?:\/\//i.test(v) ? v : undefined;
 }
 
+/** 酷狗 App 分享文案或单独的歌曲链接 */
+export function parseKugouUrl(input: string): string | null {
+  const raw = input.match(/https?:\/\/[^\s<>"'，。！？、【】《》（）]+/i)?.[0];
+  if (!raw) return null;
+  try {
+    const url = new URL(raw.replace(/[.,;)]+$/, ""));
+    if (!/(^|\.)kugou\.com$/.test(url.hostname) || url.username || url.password || url.port) return null;
+    if (url.pathname === "/" && !url.search && !url.hash) return null;
+    url.protocol = "https:";
+    return url.href;
+  } catch {
+    return null;
+  }
+}
+
 /** 从网易云歌曲链接或纯数字中取出歌曲 ID */
 export function parseNeteaseId(input: string): string | null {
   const text = input.trim();
   if (/^\d{3,12}$/.test(text)) return text;
+  const host = text.match(/https?:\/\/([^/?#\s]+)/i)?.[1];
+  if (host && !/(^|\.)music\.163\.com$/i.test(host)) return null;
   const match = /[?&#/]id=(\d{3,12})/.exec(text) ?? /\/song\/(\d{3,12})/.exec(text);
   return match ? match[1] : null;
 }

@@ -12,8 +12,12 @@ import {
   useEffect,
   useMemo,
   useState,
+  useSyncExternalStore,
 } from "react";
 import { LANG_COOKIE, isLang, type Lang } from "@/lib/i18n-languages";
+import { Languages, AlertCircle } from "lucide-react";
+import { usePathname } from "next/navigation";
+import { translatePage } from "./page-translation";
 
 type Dict = Record<string, string>;
 
@@ -24,7 +28,8 @@ const zh: Dict = {
   about: "关于",
   aboutText:
     "热爱技术与生活的全栈开发者，喜欢把学到的东西整理成文字，分享给需要的人。",
-  searchPlaceholder: "搜索文章...",
+  articleSearchPlaceholder: "搜索文章",
+  searchPlaceholder: "搜索文章、分享、标签",
   minutes: "分钟",
   noArticles: "暂无文章",
   back: "返回文章列表",
@@ -36,7 +41,7 @@ const zh: Dict = {
   articlesCount: "篇",
   language: "语言",
   original: "显示原文",
-  translating: "翻译中…",
+  translating: "正在翻译，请稍等一下…",
   translateFailed: "翻译失败，已显示原文",
   switchTheme: "切换主题",
   openMenu: "打开菜单",
@@ -50,7 +55,8 @@ const en: Dict = {
   about: "About",
   aboutText:
     "A full-stack developer who loves tech and life, turning what I learn into words to share with those who need them.",
-  searchPlaceholder: "Search articles...",
+  articleSearchPlaceholder: "Search articles",
+  searchPlaceholder: "Posts, shares, tags",
   minutes: "min",
   noArticles: "No articles yet",
   back: "Back to articles",
@@ -62,7 +68,7 @@ const en: Dict = {
   articlesCount: "articles",
   language: "Language",
   original: "Show original",
-  translating: "Translating…",
+  translating: "Translating, please wait…",
   translateFailed: "Translation failed, showing the original",
   switchTheme: "Toggle theme",
   openMenu: "Open menu",
@@ -76,7 +82,8 @@ const ja: Dict = {
   about: "このブログについて",
   aboutText:
     "技術と暮らしを愛するフルスタック開発者。学んだことを文章にまとめ、必要とする人に届けています。",
-  searchPlaceholder: "記事を検索...",
+  articleSearchPlaceholder: "記事を検索",
+  searchPlaceholder: "記事・シェア・タグ",
   minutes: "分",
   noArticles: "記事はまだありません",
   back: "記事一覧へ戻る",
@@ -88,7 +95,7 @@ const ja: Dict = {
   articlesCount: "件",
   language: "言語",
   original: "原文を表示",
-  translating: "翻訳中…",
+  translating: "翻訳中です。少々お待ちください…",
   translateFailed: "翻訳に失敗しました。原文を表示します",
   switchTheme: "テーマ切替",
   openMenu: "メニューを開く",
@@ -102,7 +109,8 @@ const ko: Dict = {
   about: "소개",
   aboutText:
     "기술과 삶을 사랑하는 풀스택 개발자로, 배운 것을 글로 정리해 필요한 분들과 나눕니다.",
-  searchPlaceholder: "글 검색...",
+  articleSearchPlaceholder: "글 검색",
+  searchPlaceholder: "글, 공유, 태그",
   minutes: "분",
   noArticles: "아직 글이 없습니다",
   back: "글 목록으로",
@@ -114,7 +122,7 @@ const ko: Dict = {
   articlesCount: "편",
   language: "언어",
   original: "원문 보기",
-  translating: "번역 중…",
+  translating: "번역 중입니다. 잠시만 기다려 주세요…",
   translateFailed: "번역에 실패하여 원문을 표시합니다",
   switchTheme: "테마 전환",
   openMenu: "메뉴 열기",
@@ -128,7 +136,8 @@ const fr: Dict = {
   about: "À propos",
   aboutText:
     "Développeur full-stack passionné de technique et de vie, je mets en mots ce que j’apprends pour le partager.",
-  searchPlaceholder: "Rechercher des articles...",
+  articleSearchPlaceholder: "Rechercher des articles",
+  searchPlaceholder: "Articles, partages, tags",
   minutes: "min",
   noArticles: "Aucun article",
   back: "Retour aux articles",
@@ -140,7 +149,7 @@ const fr: Dict = {
   articlesCount: "articles",
   language: "Langue",
   original: "Afficher l’original",
-  translating: "Traduction…",
+  translating: "Traduction en cours, veuillez patienter…",
   translateFailed: "Échec de la traduction, texte original affiché",
   switchTheme: "Changer de thème",
   openMenu: "Ouvrir le menu",
@@ -154,7 +163,8 @@ const es: Dict = {
   about: "Acerca de",
   aboutText:
     "Desarrollador full-stack apasionado por la tecnología y la vida; convierto lo que aprendo en texto para compartirlo.",
-  searchPlaceholder: "Buscar artículos...",
+  articleSearchPlaceholder: "Buscar artículos",
+  searchPlaceholder: "Artículos, publicaciones, etiquetas",
   minutes: "min",
   noArticles: "Aún no hay artículos",
   back: "Volver a los artículos",
@@ -166,7 +176,7 @@ const es: Dict = {
   articlesCount: "artículos",
   language: "Idioma",
   original: "Mostrar original",
-  translating: "Traduciendo…",
+  translating: "Traduciendo, espera un momento…",
   translateFailed: "Error de traducción, se muestra el original",
   switchTheme: "Cambiar tema",
   openMenu: "Abrir menú",
@@ -180,7 +190,8 @@ const de: Dict = {
   about: "Über",
   aboutText:
     "Full-Stack-Entwickler mit Leidenschaft für Technik und Leben; ich halte Gelerntes in Texten fest und teile es.",
-  searchPlaceholder: "Artikel suchen...",
+  articleSearchPlaceholder: "Artikel suchen",
+  searchPlaceholder: "Artikel, Beiträge, Tags",
   minutes: "Min.",
   noArticles: "Noch keine Artikel",
   back: "Zurück zu den Artikeln",
@@ -192,7 +203,7 @@ const de: Dict = {
   articlesCount: "Artikel",
   language: "Sprache",
   original: "Original anzeigen",
-  translating: "Übersetze…",
+  translating: "Übersetzung läuft, bitte warten…",
   translateFailed: "Übersetzung fehlgeschlagen, Original wird angezeigt",
   switchTheme: "Design wechseln",
   openMenu: "Menü öffnen",
@@ -204,11 +215,28 @@ const DICTS: Record<Lang, Dict> = { zh, en, ja, ko, fr, es, de };
 /* ---------- 文章内容翻译：批处理 + 缓存 ---------- */
 
 const cache = new Map<string, string>();
-const pending = new Map<string, Map<string, ((v: string | null) => void)[]>>();
-let timer: ReturnType<typeof setTimeout> | null = null;
+type Job = {
+  promise: Promise<string | null>;
+  resolve: (value: string | null) => void;
+};
+type Queue = {
+  jobs: Map<string, Job>;
+  waiting: string[];
+  failed: boolean;
+  dismiss?: ReturnType<typeof setTimeout>;
+};
+const queues = new Map<Lang, Queue>();
+const listeners = new Set<() => void>();
+function subscribe(listener: () => void) {
+  listeners.add(listener);
+  return () => { listeners.delete(listener); };
+}
+function notify() {
+  listeners.forEach(listener => listener());
+}
 
 const BATCH_ITEMS = 40;
-const BATCH_CHARS = 8000;
+const BATCH_CHARS = 4000;
 
 async function requestBatch(lang: Lang, texts: string[]): Promise<string[] | null> {
   try {
@@ -216,6 +244,7 @@ async function requestBatch(lang: Lang, texts: string[]): Promise<string[] | nul
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ lang, texts }),
+      signal: AbortSignal.timeout(45000),
     });
     if (!res.ok) return null;
     const data = await res.json().catch(() => null);
@@ -225,75 +254,111 @@ async function requestBatch(lang: Lang, texts: string[]): Promise<string[] | nul
   }
 }
 
-async function flush() {
-  timer = null;
-  const jobs = [...pending.entries()];
-  pending.clear();
-  for (const [lang, waiters] of jobs) {
-    const all = [...waiters.keys()];
-    let batch: string[] = [];
-    let chars = 0;
-    const run = async (items: string[]) => {
-      if (!items.length) return;
-      const out = await requestBatch(lang as Lang, items);
-      items.forEach((text, i) => {
-        const value = out?.[i] ?? null;
-        if (value !== null) cache.set(`${lang}\n${text}`, value);
-        waiters.get(text)?.forEach((cb) => cb(value));
-      });
-    };
-    const tasks: Promise<void>[] = [];
-    for (const text of all) {
-      if (batch.length >= BATCH_ITEMS || chars + text.length > BATCH_CHARS) {
-        tasks.push(run(batch));
-        batch = [];
-        chars = 0;
-      }
-      batch.push(text);
-      chars += text.length;
+async function flush(lang: Lang, queue: Queue) {
+  const batches: string[][] = [];
+  let chars = 0;
+  for (const text of queue.waiting.splice(0)) {
+    if (!batches.length || batches.at(-1)!.length >= BATCH_ITEMS || chars + text.length > BATCH_CHARS) {
+      batches.push([]);
+      chars = 0;
     }
-    tasks.push(run(batch));
-    await Promise.all(tasks);
+    batches.at(-1)!.push(text);
+    chars += text.length;
   }
+
+  // 同一轮请求并行处理，等最慢的一批返回后一起更新页面。
+  const results = await Promise.all(batches.map(batch => requestBatch(lang, batch)));
+  batches.forEach((batch, i) => {
+    batch.forEach((text, j) => {
+      const value = results[i]?.[j] || null;
+      if (value !== null) cache.set(`${lang}\n${text}`, value);
+      else queue.failed = true;
+      queue.jobs.get(text)!.resolve(value);
+      queue.jobs.delete(text);
+    });
+  });
+  if (!queue.jobs.size && queue.failed) {
+    queue.dismiss = setTimeout(() => {
+      queue.failed = false;
+      notify();
+    }, 5000);
+  }
+  notify();
 }
 
 /** 翻译单个文本片段；失败返回 null */
 export function translateText(lang: Lang, text: string): Promise<string | null> {
   if (lang === "zh" || !text.trim()) return Promise.resolve(text);
+  if (text.length > BATCH_CHARS) {
+    const chunks = text.match(/[\s\S]{1,2000}/gu) ?? [];
+    return Promise.all(chunks.map(chunk => translateText(lang, chunk)))
+      .then(parts => parts.includes(null) ? null : parts.join(""));
+  }
   const hit = cache.get(`${lang}\n${text}`);
   if (hit !== undefined) return Promise.resolve(hit);
-  return new Promise((resolve) => {
-    let waiters = pending.get(lang);
-    if (!waiters) pending.set(lang, (waiters = new Map()));
-    const list = waiters.get(text) ?? [];
-    list.push(resolve);
-    waiters.set(text, list);
-    if (!timer) timer = setTimeout(flush, 40);
-  });
+  let queue = queues.get(lang);
+  if (!queue) {
+    queue = { jobs: new Map(), waiting: [], failed: false };
+    queues.set(lang, queue);
+  }
+  const existing = queue.jobs.get(text);
+  if (existing) return existing.promise;
+  const idle = queue.jobs.size === 0;
+  if (idle) {
+    clearTimeout(queue.dismiss);
+    queue.failed = false;
+  }
+  const job = Promise.withResolvers<string | null>();
+  queue.jobs.set(text, job);
+  if (queue.waiting.push(text) === 1) setTimeout(flush, 20, lang, queue);
+  if (idle) notify();
+  return job.promise;
+}
+
+function TranslationNotice({ lang }: { lang: Lang }) {
+  const status = useSyncExternalStore(subscribe, () => {
+    const queue = queues.get(lang);
+    return queue?.jobs.size ? "translating" : queue?.failed ? "translateFailed" : "";
+  }, () => "");
+  if (!status) return null;
+  const busy = status === "translating";
+  return (
+    <div role="status" translate="no" className="translation-notice" data-busy={busy}>
+      {busy ? <Languages size={19} /> : <AlertCircle size={19} />}
+      <span>{DICTS[lang][status]}</span>
+    </div>
+  );
 }
 
 /* ---------- Context ---------- */
 
+export const defaultAbout = zh.aboutText;
+
 interface I18nValue {
+  about: string | null;
   lang: Lang;
   setLang: (lang: Lang) => void;
   t: (key: string) => string;
 }
 
 const I18nContext = createContext<I18nValue>({
+  about: null,
   lang: "zh",
   setLang: () => {},
   t: (key) => zh[key] ?? key,
 });
 
 export function LanguageProvider({
+  about,
   initialLang,
   children,
 }: {
+  about: string | null;
   initialLang: Lang;
   children: React.ReactNode;
 }) {
   const [lang, setLangState] = useState<Lang>(initialLang);
+  const pathname = usePathname();
 
   const setLang = useCallback((next: Lang) => {
     if (!isLang(next)) return;
@@ -305,15 +370,32 @@ export function LanguageProvider({
     document.documentElement.lang = lang === "zh" ? "zh-CN" : lang;
   }, [lang]);
 
+  useEffect(() => {
+    if (lang === "zh" || pathname.startsWith("/studio")) return;
+    const dictionary = new Map(Object.keys(zh).map(key => [zh[key], DICTS[lang][key]]));
+    return translatePage(lang, dictionary, translateText);
+  }, [lang, pathname]);
+
   const value = useMemo<I18nValue>(
     () => ({
+      about,
       lang,
       setLang,
       t: (key) => DICTS[lang][key] ?? zh[key] ?? key,
     }),
-    [lang, setLang]
+    [about, lang, setLang]
   );
-  return <I18nContext.Provider value={value}>{children}</I18nContext.Provider>;
+  return (
+    <I18nContext.Provider value={value}>
+      {children}
+      <TranslationNotice lang={lang} />
+    </I18nContext.Provider>
+  );
+}
+
+export function SidebarAbout() {
+  const { about, t } = useI18n();
+  return about ? <TranslatedText text={about} /> : <>{t("aboutText")}</>;
 }
 
 export function useI18n() {
@@ -326,7 +408,7 @@ export function T({ k }: { k: string }) {
 }
 
 /** 文章文本（标题、摘要等）：非中文时按需翻译，失败回退原文 */
-export function TranslatedText({ text }: { text: string }) {
+export function useTranslatedText(text: string) {
   const { lang } = useI18n();
   const [result, setResult] = useState<{ key: string; value: string } | null>(null);
   const key = `${lang}\n${text}`;
@@ -342,6 +424,10 @@ export function TranslatedText({ text }: { text: string }) {
     };
   }, [lang, text, key]);
 
-  if (lang === "zh") return <>{text}</>;
-  return <>{result?.key === key ? result.value : (cache.get(key) ?? text)}</>;
+  const display = result?.key === key ? result.value : (cache.get(key) ?? text);
+  return lang === "zh" ? text : display;
+}
+
+export function TranslatedText({ text }: { text: string }) {
+  return <span translate="no" className="contents">{useTranslatedText(text)}</span>;
 }

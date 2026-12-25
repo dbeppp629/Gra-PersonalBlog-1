@@ -5,7 +5,8 @@
  * - tile：瓷砖，大号序号 + 倾斜图片 + 标题
  * 图片取封面，没有封面则取正文第一张图；都没有时只排版文字。
  */
-import Link from "next/link";
+import {EditionLink as Link} from "../layout/edition-link";
+import { CardTitle } from "./card-title";
 import type { Article } from "@/lib/types";
 import { formatDate } from "@/lib/utils";
 import { T, TranslatedText } from "@/lib/i18n";
@@ -18,16 +19,20 @@ function pickCover(article: Article): string | undefined {
 
 export function ArticleCard({
   article,
+  pinned,
   variant = "tile",
   index,
+  suffix = "",
 }: {
   article: Article;
+  pinned?: boolean;
   variant?: "feature" | "tile" | "wide";
   /** 从 1 开始的展示序号 */
-  index: number;
+  index?: number;
+  suffix?: string;
 }) {
   const cover = pickCover(article);
-  const no = String(index).padStart(2, "0");
+  const no = index === undefined ? null : String(index).padStart(2, "0");
   const meta = (
     <p className="mag-meta">
       {formatDate(article.publishedAt)}
@@ -42,11 +47,12 @@ export function ArticleCard({
     <article
       id={`article-${article.slug}`}
       data-article-slug={article.slug}
+      data-has-cover={article.coverImage ? "" : undefined}
       data-article-title={article.title}
       data-article-date={formatDate(article.publishedAt)}
       className={variant === "feature" ? "mag-feature" : variant === "wide" ? "mag-wide" : "mag-tile"}
     >
-      <Link href={`/articles/${article.slug}`} className="mag-link block">
+      <Link href={`/articles/${article.slug}${suffix}`} className="mag-link block">
         {variant === "feature" ? (
           <div className={`mag-feature-grid${cover ? " has-media" : ""}`}>
             {cover && (
@@ -55,11 +61,9 @@ export function ArticleCard({
                 <img src={cover} alt="" loading="eager" />
               </div>
             )}
-            <div>
-              <div className="mag-feature-no" aria-hidden="true">{no}</div>
-              <h2 className="mag-feature-title mt-4">
-                <span><TranslatedText text={article.title} /></span>
-              </h2>
+            <div className="mag-feature-text">
+              {no && <div className="mag-feature-no" aria-hidden="true">{no}</div>}
+              <CardTitle pinned={pinned} variant="feature" title={article.title} />
               <p className="mag-feature-excerpt"><TranslatedText text={article.excerpt} /></p>
               {meta}
             </div>
@@ -67,10 +71,8 @@ export function ArticleCard({
         ) : variant === "wide" ? (
           <div className={`mag-wide-grid${cover ? " has-media" : ""}`}>
             <div className="mag-wide-text">
-              <span className="mag-wide-no" aria-hidden="true">{no}</span>
-              <h2 className="mag-wide-title">
-                <TranslatedText text={article.title} />
-              </h2>
+              {no && <span className="mag-wide-no" aria-hidden="true">{no}</span>}
+              <CardTitle pinned={pinned} variant="wide" title={article.title} />
               <p className="mag-wide-excerpt"><TranslatedText text={article.excerpt} /></p>
               {meta}
             </div>
@@ -83,16 +85,14 @@ export function ArticleCard({
           </div>
         ) : (
           <>
-            <span className="mag-tile-no" aria-hidden="true">{no}</span>
+            {no && <span className="mag-tile-no" aria-hidden="true">{no}</span>}
             {cover && (
               <div className="mag-tile-media">
                 {/* eslint-disable-next-line @next/next/no-img-element */}
                 <img src={cover} alt="" loading="lazy" />
               </div>
             )}
-            <h2 className="mag-tile-title">
-              <span><TranslatedText text={article.title} /></span>
-            </h2>
+            <CardTitle pinned={pinned} variant="tile" title={article.title} />
             <p className="mag-tile-excerpt"><TranslatedText text={article.excerpt} /></p>
             {meta}
           </>

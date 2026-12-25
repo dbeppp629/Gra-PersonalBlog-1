@@ -1,18 +1,17 @@
+import {frontPage,siteProfile} from "@/lib/server/site-profile";
 /** 博客首页 */
-import type { Metadata } from "next";
+
 import Link from "next/link";
 import { getMergedArticles } from "@/lib/server/articles-server";
 import { ArticleList } from "@/components/articles/article-list";
 import { Pagination } from "@/components/articles/pagination";
+import { MastheadMoon } from "@/components/layout/masthead-moon";
+import { SearchTags } from "@/components/layout/search-tags";
 import { T } from "@/lib/i18n";
+import { searchSite } from "@/lib/server/site-search";
+import { filterArticles, PAGE_SIZE } from "@/lib/article-list";
 
-export const metadata: Metadata = {
-  title: "Home",
-  description: "Moon 的个人博客首页",
-};
 
-/** 首页每页文章数 */
-const PAGE_SIZE = 15;
 
 export default async function HomePage({
   searchParams,
@@ -30,16 +29,11 @@ export default async function HomePage({
   const tag = get("tag");
   const query = get("q")?.trim().toLowerCase();
 
-  let allArticles = await getMergedArticles();
-  if (tag) allArticles = allArticles.filter((a) => a.tags.includes(tag));
-  if (query)
-    allArticles = allArticles.filter(
-      (a) =>
-        a.title.toLowerCase().includes(query) ||
-        a.excerpt.toLowerCase().includes(query) ||
-        a.tags.some((t) => t.toLowerCase().includes(query))
-    );
+  const profile = await siteProfile();
+  const pinned = new Set([profile.first, profile.second, profile.third].filter(Boolean));
+  const allArticles = filterArticles(await frontPage(await getMergedArticles(), profile), tag, query);
 
+  const matches = query && !tag ? searchSite(allArticles, [], query) : null;
   const total = allArticles.length;
   const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
   const currentPage = Math.min(page, totalPages);
@@ -53,19 +47,21 @@ export default async function HomePage({
       {/* 刊头：巨型字标 + 篇数贴纸；筛选时改为大标题 */}
       {tag || query ? (
         <>
-          <h1 className="mag-heading"><T k="filterResults" /></h1>
+          <header className="index-heading">
+            <h1 className="mag-heading"><T k="filterResults" /></h1>
+            <span>{total} <T k="articlesCount" /></span>
+          </header>
           <div className="home-filter mb-10 flex flex-wrap items-center gap-x-6 gap-y-2 text-lg font-bold">
             {tag && <span><T k="tag" /> <span className="marker-title">#{tag}</span></span>}
-            {query && <span><T k="searching" /> <span className="marker-title">{query}</span></span>}
-            <span>{total} <T k="articlesCount" /></span>
-            <Link href="/" className="text-[var(--color-primary)] underline underline-offset-4"><T k="clear" /></Link>
+            {query && <span><T k="searching" /> <span translate="no" className="marker-title break-all">{query}</span></span>}
+            <Link href="/" className="text-[var(--color-primary)] ui-text-action"><T k="clear" /></Link>
           </div>
         </>
       ) : (
         <header className="masthead">
           <h1 className="masthead-title" aria-label="MOON">
             <span aria-hidden="true">M</span>
-            <span className="masthead-disc" aria-hidden="true" />
+            <MastheadMoon />
             <span aria-hidden="true">ON</span>
           </h1>
           <div className="masthead-sticker" aria-hidden="true">
@@ -74,9 +70,15 @@ export default async function HomePage({
         </header>
       )}
 
+      {matches && currentPage === 1 && (
+        <div className="mb-8 space-y-5">
+          {!!matches.tags.length && <SearchTags results={matches} />}
+
+        </div>
+      )}
       {/* 文章列表 */}
       <div className="home-article-list">
-        <ArticleList articles={pagedArticles} startIndex={startIndex} />
+        <ArticleList articles={pagedArticles} pinned={pinned} startIndex={tag || query ? undefined : startIndex} tag={tag} query={query} />
       </div>
 
       {/* 分页 */}

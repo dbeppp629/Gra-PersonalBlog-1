@@ -1,0 +1,231 @@
+.about-filter button,.about-board .share-body,.about-board .share-photo,.about-board .film-frame{border-radius:0}
+.about-filter button{padding:.23em .45em}
+.about-filter button[aria-pressed=true]{box-shadow:4px 4px var(--color-ink)}
+.about-filter button:active{box-shadow:none}
+.shelf-sections{display:flex;gap:.45rem 1.3rem;flex-wrap:wrap;margin:0 0 1.8rem}
+.shelf-sections button{font-weight:800;padding:.3rem .55rem}
+.shelf-sections button[aria-pressed=true],.spoiler summary{background:var(--color-ink);color:var(--color-paper)}
+.spoiler summary{cursor:pointer;width:fit-content;font-weight:800;padding:.4rem .7rem}
+.spoiler[open] summary{margin-bottom:1rem}
+.share-info em{font-weight:700;font-style:normal;font-size:.95rem}
+.share-card[data-pinned] .share-body{box-shadow:inset 0 5px var(--color-primary)}
+.sleeve{display:none}
+.about-board [data-filter=music] .share-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,20rem),1fr));gap:2.8rem 1.8rem}
+.about-board [data-filter=music] .share-body {
+  display:flex;align-items:stretch;gap:.85rem;padding:clamp(.9rem,4.5cqw,1.35rem);
+  background:var(--color-surface);color:var(--color-ink);border-radius:0;
+  border:1px solid var(--color-line);
+}
+.about-board [data-filter=music] .share-card[data-current] .share-body {
+  border-color:var(--color-ink);box-shadow:inset 0 4px var(--color-accent);
+}
+.about-board [data-filter=music] .share-info strong {font-size:clamp(1.35rem,7cqw,2rem);line-height:1.15}
+.about-board [data-filter=music] .share-info>span {margin-top:.45rem;font-size:.95rem}
+.about-board [data-filter=music] .share-info .playing-bars {color:var(--color-primary)}
+.about-board [data-filter=music] .share-cover{position:relative;display:grid;grid-template-columns:100%;gap:1.4rem;align-content:start;isolation:isolate}
+[data-filter=music] .sleeve{display:grid;position:relative;isolation:isolate;width:72%;aspect-ratio:1;background:var(--color-primary);color:var(--color-primary-contrast);overflow:hidden;place-items:center;box-shadow:5px 5px 0 var(--color-ink)}
+[data-filter=music] .sleeve::before{position:absolute;content:"";inset:0;background:repeating-linear-gradient(120deg,transparent 0 9%,#0002 9.2% 10%)}
+[data-filter=music] .share-card:nth-child(3n+2) .sleeve{background:var(--color-onyx);color:var(--color-accent)}
+[data-filter=music] .share-card:nth-child(3n) .sleeve{background:var(--color-accent);color:var(--color-onyx)}
+[data-filter=music] .sleeve b{font:900 54cqw/.9 var(--font-display);rotate:-12deg}
+.sleeve img{object-fit:cover}
+.about-board [data-filter=music] .share-card .share-control{position:absolute;inset:1.8cqw auto auto 13%;width:68%;height:auto;aspect-ratio:1;scale:1;z-index:-1;background:transparent;color:var(--color-onyx);rotate:0deg;translate:0 0}
+.about-board [data-filter=music] .share-control svg{translate:1% 0}
+[data-filter=music] .share-cover:not([aria-pressed=true]) .sleeve::after {
+  content:"";position:absolute;left:6%;bottom:6%;width:12%;aspect-ratio:1;
+  background:currentColor;clip-path:polygon(12% 0,100% 50%,12% 100%);
+  filter:drop-shadow(0 1px 3px #0006);
+}
+.about-board [data-filter=music] .share-caption {
+  display:flex;flex-direction:column;align-items:stretch;gap:1rem;
+}
+.about-board [data-filter=music] .share-caption p {font-size:1rem;line-height:1.7}
+.about-board [data-filter=music] .share-actions {
+  margin:auto 0 0;padding-top:.9rem;border-top:1px solid var(--color-line);
+}
+.about-board [data-filter=link] .share-grid{display:block}
+.about-board [data-filter=link] .share-body{display:grid;grid-template-columns:1fr 1fr;align-items:center;gap:2rem;padding:1.5rem .8rem;border:0}
+[data-filter=link] .share-card:nth-child(odd){background:var(--color-surface)}
+[data-filter=link] .share-cover{justify-content:flex-start;min-width:0}
+[data-filter=link] .sleeve{position:relative;display:grid;place-items:center;width:clamp(3.5rem,7vw,6rem);aspect-ratio:1;flex:none;background:var(--color-onyx);color:var(--color-accent);font:900 clamp(2rem,4vw,3.3rem)/1 var(--font-display)}
+[data-filter=link] .share-card:nth-child(3n+2) .sleeve{background:var(--color-accent);color:var(--color-onyx)}
+[data-filter=link] .share-card:nth-child(3n) .sleeve{background:var(--color-primary);color:var(--color-primary-contrast)}
+[data-filter=link] .share-info strong{font-size:clamp(1.4rem,2.4vw,2.3rem)}
+[data-filter=link] .share-caption p{font-size:1.07rem}
+[data-filter=movie] .share-grid{grid-template-columns:repeat(auto-fill,minmax(min(100%,15rem),1fr));gap:2.6rem 1.5rem}
+[data-filter=movie] .shelf-poster{aspect-ratio:2/3;min-height:0;padding:1.4rem}
+[data-filter=movie] .shelf-poster strong,[data-filter=game] .shelf-poster strong{font-size:clamp(1.55rem,10cqw,2.7rem)}
+[data-filter=movie] .shelf-poster:not(:has(img)){background:repeating-radial-gradient(circle at 50% 20%,#292931 0 8%,#0d0d12 8% 16%)}
+[data-filter=game] .share-grid{grid-template-columns:repeat(auto-fill,minmax(min(100%,20rem),1fr))}
+[data-filter=game] .share-card .shelf-poster{min-height:0;aspect-ratio:1.35;clip-path:polygon(0 0,89% 0,100% 15%,100% 100%,0 100%);border-bottom:10px solid var(--color-ink)}
+[data-filter=game] .shelf-poster:after{content:"";position:absolute;top:1rem;right:14%;width:26%;height:1.7rem;background:repeating-linear-gradient(90deg,currentColor 0 4px,transparent 4px 9px)}
+.review-score{position:absolute;top:1.5rem;left:1.4rem;font:900 2rem/1 var(--font-display);background:var(--color-primary);color:var(--color-primary-contrast);padding:.35rem .55rem}
+.about-board [data-view=timeline] .share-body{border-radius:0}
+@media(prefers-reduced-motion:no-preference){
+  .sleeve,.about-board [data-filter=music] .share-card .share-control{transition:translate .5s var(--ui-ease),rotate .55s var(--ui-ease),scale .38s var(--ui-ease)}
+  .share-photo img,.spoiler[open] p{animation:photo-in .26s var(--ui-ease)}
+  .shelf-poster:has(img) img{transition:scale .6s var(--ui-ease)}
+  .share-card:hover .shelf-poster:has(img) img{scale:1.075}
+  @keyframes photo-in{from{opacity:.55;scale:1.035}}
+  @media(hover:hover){
+    [data-filter=music] .share-cover:not([aria-pressed=true]):hover .sleeve{rotate:-2deg;translate:-2% -3%}
+  }
+}
+@media(max-width:760px){
+  .about-board [data-filter=link] .share-body{grid-template-columns:minmax(0,1fr);gap:1rem;padding:1rem}
+}
+
+[data-filter=movie] .share-card:nth-child(4n+2) .shelf-poster:not(:has(img)){background:linear-gradient(141deg,#0e182f 0 28%,#214d93 28% 45%,#aacadd 45% 48%,#0e182f 48% 100%)}
+[data-filter=movie] .share-card:nth-child(4n+3) .shelf-poster:not(:has(img)){background:radial-gradient(circle at 70% 28%,#f5e1ae 0 14%,transparent 14.3%),linear-gradient(12deg,#191117 48%,#ae321e 48.2%)}
+[data-filter=movie] .share-card:nth-child(4n) .shelf-poster:not(:has(img)){background:repeating-conic-gradient(from 20deg at 40% 25%,#18263c 0deg 12deg,#425752 12deg 19deg)}
+[data-filter=movie] .shelf-poster:not(:has(img)){color:#fff3d9}
+[data-filter=movie] .shelf-poster:not(:has(img))::before{content:"";position:absolute;inset:0;background:linear-gradient(transparent 35%,#070712ce);z-index:-1}
+[data-filter=movie] .shelf-poster:not(:has(img)) strong{color:inherit}
+
+/* 上传的游戏封面：遮罩跨过标题和资料两行，随文字高度向上渐隐。 */
+[data-kind=game] .shelf-poster:has(>img) {
+  --inset:clamp(1rem,6cqw,2rem);
+  --fade:clamp(3.5rem,18cqw,5rem);
+  background:var(--color-onyx);
+  color:var(--color-mist);
+  padding:5.5rem 0 var(--inset);
+  gap:0;
+  grid-template-columns:minmax(0,1fr);
+  grid-template-rows:auto auto;
+}
+[data-filter=game] .share-card .shelf-poster:has(>img) {min-height:min-content}
+[data-kind=game] .shelf-poster:has(>img)::before {
+  position:relative;
+  grid-area:1 / 1 / 3 / 2;
+  margin:calc(-1 * var(--fade)) 0 calc(-1 * var(--inset));
+  background:linear-gradient(transparent, #090a12c9 var(--fade), #090a12f7);
+  pointer-events:none;
+}
+[data-kind=game] .shelf-poster:has(>img) strong {
+  grid-area:1 / 1;
+  padding-inline:var(--inset);
+  font-size:clamp(1.5rem,8.6cqw,2.6rem);
+  line-height:1.13;
+  text-wrap:balance;
+}
+[data-kind=game] .shelf-poster:has(>img) span {
+  grid-area:2 / 1;
+  padding:.55rem var(--inset) 0;
+  font-size:clamp(.875rem,4cqw,1rem);
+  line-height:1.5;
+  font-weight:600;
+}
+[data-kind=game] .shelf-poster:has(>img)::after {pointer-events:none;opacity:.75}
+
+/* 没有自选封面时，在卡带窗口显示像素山景。 */
+[data-kind=game] .shelf-poster:not(:has(img)) {
+  --horizon:#262342;
+  --sky:var(--color-accent);
+  background:var(--sky);color:var(--color-mist);
+  padding:clamp(1rem,6cqw,2rem);padding-top:6rem;
+}
+[data-kind=game]:nth-child(3n+2) .shelf-poster:not(:has(img)){--horizon:#182849;--sky:#f49567}
+[data-kind=game]:nth-child(3n) .shelf-poster:not(:has(img)){--horizon:#093536;--sky:#86daca}
+[data-kind=game] .shelf-poster:not(:has(img))::before{
+  content:"";position:absolute;inset:0;z-index:-1;
+  background:linear-gradient(var(--horizon),#090b16);
+  clip-path:polygon(0 32%,9% 32%,9% 28%,16% 28%,16% 36%,23% 36%,23% 42%,32% 42%,32% 37%,40% 37%,40% 31%,45% 31%,45% 25%,54% 25%,54% 32%,59% 32%,59% 40%,70% 40%,70% 45%,80% 45%,80% 37%,87% 37%,87% 30%,94% 30%,94% 26%,100% 26%,100% 100%,0 100%);
+}
+[data-kind=game] .shelf-poster:not(:has(img))::after{color:var(--horizon)}
+[data-kind=game] .shelf-poster:not(:has(img)) strong::before{
+  content:"";position:absolute;top:16%;left:52%;width:16%;aspect-ratio:1;
+  border-radius:50%;background:#fffbe3;z-index:-2;
+}
+[data-kind=game] .shelf-poster:not(:has(img)) strong{padding-top:1em}
+[data-kind=game] .shelf-poster span:empty{display:none}
+@media(prefers-reduced-motion:no-preference) and (hover:hover){
+  [data-kind=game] strong::before{transition:translate .65s steps(7)}
+  [data-kind=game]:hover .shelf-poster strong::before{translate:-50% -40%}
+}
+
+.about-name:has(.shelf-heading)::after {
+  content:"";flex:none;width:.115em;aspect-ratio:1;margin:.46em 0 0 .07em;
+  background:var(--color-accent);border-radius:50%;
+}
+
+/* Each letter has its own snapshot while the filter moves. */
+@media (prefers-reduced-motion:no-preference) {
+  html[data-shelf-turn] .about-name > :nth-child(1) {view-transition-name:letter-0}
+  ::view-transition-group(letter-0) {animation-delay:0ms;animation-duration:.38s}
+  html[data-shelf-turn] .about-name > :nth-child(2) {view-transition-name:letter-1}
+  ::view-transition-group(letter-1) {animation-delay:30ms;animation-duration:.38s}
+  html[data-shelf-turn] .about-name > :nth-child(3) {view-transition-name:letter-2}
+  ::view-transition-group(letter-2) {animation-delay:60ms;animation-duration:.38s}
+  html[data-shelf-turn] .about-name > :nth-child(4) {view-transition-name:letter-3}
+  ::view-transition-group(letter-3) {animation-delay:90ms;animation-duration:.38s}
+  html[data-shelf-turn] .about-name > :nth-child(5) {view-transition-name:letter-4}
+  ::view-transition-group(letter-4) {animation-delay:120ms;animation-duration:.38s}
+  html[data-shelf-turn] [data-home-header] {view-transition-name:shelf-header}
+  ::view-transition-group(shelf-header) {z-index:20;animation-duration:0s}
+  ::view-transition-old(shelf-header) {display:none}
+  ::view-transition-new(shelf-header) {animation:none;mix-blend-mode:normal}
+  html[data-shelf-turn] .about-name > * {view-transition-class:shelf-letter;animation:none}
+  html[data-shelf-turn] .about-name {animation-duration:0s}
+  ::view-transition-old(*.shelf-letter) {animation-name:type-out;animation-fill-mode:both;animation-timing-function:ease-in}
+  ::view-transition-new(*.shelf-letter) {animation-name:type-in;animation-fill-mode:both;animation-timing-function:var(--motion-glide)}
+  @keyframes type-out {55%,100% {opacity:0;transform:translateY(-52%);clip-path:inset(0 0 100%)}}
+  @keyframes type-in {0%,18% {opacity:0;transform:translateY(55%);clip-path:inset(100% 0 0)}}
+}
+
+.poster-toggle {position:absolute;inset:0;width:100%;height:100%;background:transparent;cursor:pointer}
+.poster-toggle:focus-visible {outline:4px solid var(--color-primary);outline-offset:-5px}
+.about-board [data-filter=music] .share-cover[aria-pressed=true] .share-control {translate:26% 0;z-index:1}
+[data-filter=music] .sleeve {transform-origin:left center}
+[data-filter=link] .share-cover .sleeve {
+  width:clamp(5rem,10vw,8rem);aspect-ratio:1.22;overflow:hidden;
+  padding-top:1rem;border:2px solid var(--color-ink);isolation:isolate;
+}
+[data-filter=link] .sleeve::after {
+  content:"";position:absolute;inset:0 0 auto;height:1rem;
+  background:radial-gradient(circle at 7px 50%,var(--color-accent) 2px,transparent 2.5px),
+    radial-gradient(circle at 15px 50%,var(--color-mist) 2px,transparent 2.5px),
+    radial-gradient(circle at 23px 50%,var(--color-primary) 2px,transparent 2.5px),var(--color-onyx);
+}
+[data-filter=link] .sleeve img {object-position:center top}
+.about-board .share-photo:has(.photo-print) {isolation:isolate;overflow:visible;background:none}
+.share-photo .photo-print {position:absolute;inset:0;padding:5px;background:var(--color-mist);box-shadow:0 3px 10px #0003;rotate:-3deg;scale:.94;pointer-events:none}
+.share-photo .photo-print:nth-child(2) {rotate:3deg}
+.share-photo:has(.photo-print) > img {border:5px solid var(--color-mist);box-shadow:0 4px 14px #0003}
+[data-kind=movie] .shelf-poster::after {
+  content:"";position:absolute;inset:0;height:auto;pointer-events:none;
+  --holes:repeating-linear-gradient(90deg,var(--color-mist) 0 .46rem,transparent .46rem 1rem);
+  background:var(--holes) left top .32rem / calc(100% + 4rem) .4rem no-repeat,
+    var(--holes) left bottom .32rem / calc(100% + 4rem) .4rem no-repeat,
+    linear-gradient(var(--color-onyx) 1rem,transparent 1rem calc(100% - 1rem),var(--color-onyx) calc(100% - 1rem));
+}
+@media (prefers-reduced-motion:no-preference) {
+  .about-board [data-filter=music] .share-card .share-control {
+    transition:translate .52s var(--motion-glide),rotate .65s var(--motion-glide),scale .42s;
+  }
+  .about-board [data-filter=music] .share-cover:is(:hover,:focus-visible):not([aria-pressed=true]) .share-control {translate:26% 0;rotate:0deg}
+  [data-filter=music] .share-cover[aria-pressed=true] .sleeve {scale:.78;rotate:-4deg}
+  .day-index button:is(:hover,:focus-visible) i {translate:3px 0}
+  .day-index button:active i {scale:.87 1}
+  .day-index i {transition:transform .135s ease-out,translate .18s,scale .16s,background-color .22s}
+  [data-filter=music] .share-cover[aria-pressed=true] .share-control {animation:disc-release .58s var(--motion-glide)}
+  @keyframes disc-release {from{scale:.78;opacity:.6} 65%{scale:1.02}}
+  [data-filter=link] .sleeve img {transition:object-position 1.5s ease-in-out}
+  [data-filter=link] .share-cover:is(:hover,:focus-visible) .sleeve img {object-position:center bottom}
+  [data-filter=link] .share-cover:is(:hover,:focus-visible) .sleeve {rotate:-3deg;scale:1.06}
+  .photo-print,.share-photo:has(.photo-print) > img {transition:rotate .5s var(--motion-glide),translate .5s var(--motion-glide),scale .5s var(--motion-glide)}
+  .share-photo:has(.photo-print):is(:hover,:focus-visible) > img {scale:.88}
+  .share-photo:is(:hover,:focus-visible) .photo-print {rotate:-7deg;translate:-3% -2%;scale:.86}
+  .share-photo:is(:hover,:focus-visible) .photo-print:nth-child(2) {rotate:7deg;translate:3% -2%}
+  [data-kind=movie] .shelf-poster::after {clip-path:inset(1.1rem 0);transition:clip-path .34s,background-position .66s var(--motion-glide)}
+  [data-kind=movie] .shelf-poster:is(:hover,:focus-within)::after {
+    clip-path:inset(0);background-position:-2rem .32rem,-2rem calc(100% - .32rem),0 0;
+  }
+  [data-kind=movie] .shelf-poster img {animation:photo-in .24s ease-out}
+  .about-board [data-kind=game] .shelf-poster {transition:transform .36s var(--motion-glide),box-shadow .36s}
+  .about-board [data-kind=game] .shelf-poster:is(:hover,:focus-within) {transform:translateY(-7px);box-shadow:0 10px var(--color-ink)}
+  .about-board [data-kind=game] .shelf-poster:has([aria-expanded=true]) {transform:translateY(5px);box-shadow:none}
+  .spoiler[open] p {animation:unpack-review .35s var(--motion-glide)}
+  @keyframes unpack-review {from{opacity:0;translate:0 -10px;clip-path:inset(0 0 100%)}}
+  .share-card[data-arrived] .share-body {animation:pin-share 1.25s ease-out}
+  @keyframes pin-share {0%,60%{box-shadow:inset 5px 0 var(--color-accent)}}
+}

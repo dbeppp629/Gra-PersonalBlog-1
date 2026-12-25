@@ -1,55 +1,30 @@
+import { cache } from "react";
 /**
  * 服务端文章数据（仅在服务端使用）
  *
  * 全部数据来自 SQLite（data/moon.db）：
- * - 文章：articles 表；已删除的 slug 由 deleted_articles 记录
+ * - 文章：articles 表；通过 deletedAt 过滤已删除的文章
  * - 评论：comments 表
  * - 统计：article_stats 表（浏览量、评分）实时叠加
  */
 import {
   readUserArticles,
-  readStats,
+  VALID_EMOJIS,
   readUserComments,
-  readDeletedSlugs,
   readDailyViews,
   deleteUserComment,
   bumpArticleViews,
   readAppMeta,
-  writeAppMeta,
-  type ArticleStats,
 } from "@/lib/server/store";
 import type { Article, Comment } from "@/lib/types";
+import { getDb } from "@/lib/server/db";
+import { deleteShareComment } from "@/lib/server/shares";
 import { formatDayKey } from "@/lib/utils";
 
 /** 工作台评论管理条目：评论 + 所属文章标题 */
 export interface StudioComment extends Comment {
   articleTitle: string;
-}
-
-/** 把真实统计套用到文章上 */
-function applyStats(
-  article: Article,
-  stats: Record<string, ArticleStats>,
-  userComments: Record<string, Comment[]>
-): Article {
-  const s = stats[article.slug];
-  return {
-    ...article,
-    views: s?.views ?? article.views,
-    rating: s?.rating ?? article.rating,
-    ratingCount: s?.ratingCount ?? article.ratingCount,
-    // 评论数按数据库中的真实条数统计
-    commentCount: userComments[article.slug]?.length ?? 0,
-  };
-}
-
-/** 取文章的当前统计（供 +1 或评分时作为基数） */
-function statsOf(article: Article): ArticleStats {
-  return {
-    views: article.views,
-    rating: article.rating,
-    ratingCount: article.ratingCount,
-  };
+  visitorId?: string;
 }
 
 /** 是否为尚未到发布时间的定时文章 */
@@ -66,6 +41,8 @@ export function parsePublishAt(raw: unknown): Date | null {
     : date;
 }
 
+const requestArticles = cache(() => readUserArticles());
+
 /**
  * 全部文章（按发布时间倒序；已删除的过滤掉）
  * 定时发布：默认只返回已到发布时间的文章，includeScheduled 供工作台使用
@@ -73,18 +50,8 @@ export function parsePublishAt(raw: unknown): Date | null {
 export async function getMergedArticles(
   includeScheduled = false
 ): Promise<Article[]> {
-  const [userArticles, stats, userComments, deleted] = await Promise.all([
-    readUserArticles(),
-    readStats(),
-    readUserComments(),
-    readDeletedSlugs(),
-  ]);
-  const deletedSet = new Set(deleted);
-
-  return Object.values(userArticles)
-    .filter((article) => !deletedSet.has(article.slug))
+  return Object.values(await requestArticles())
     .filter((article) => includeScheduled || !isScheduled(article))
-    .map((article) => applyStats(article, stats, userComments))
     .sort(
       (a, b) =>
         new Date(b.publishedAt).getTime() - new Date(a.publishedAt).getTime()
@@ -96,17 +63,10 @@ export async function getMergedArticleBySlug(
   slug: string,
   includeScheduled = false
 ): Promise<Article | undefined> {
-  const [userArticles, stats, userComments, deleted] = await Promise.all([
-    readUserArticles(),
-    readStats(),
-    readUserComments(),
-    readDeletedSlugs(),
-  ]);
-  if (deleted.includes(slug)) return undefined;
-  const article = userArticles[slug];
+  const [article] = Object.values(await readUserArticles(slug));
   if (!article) return undefined;
   if (!includeScheduled && isScheduled(article)) return undefined;
-  return applyStats(article, stats, userComments);
+  return article;
 }
 
 /**
@@ -118,7 +78,8 @@ export async function recordArticleView(
 ): Promise<Article | undefined> {
   const article = await getMergedArticleBySlug(slug);
   if (!article) return undefined;
-  const stats = await bumpArticleViews(slug, statsOf(article));
+  const stats = await bumpArticleViews(slug);
+  if (!stats) return undefined;
   return { ...article, ...stats };
 }
 
@@ -230,31 +191,39 @@ export async function getPublishTrend(
   }));
 }
 
-/** 热点文章条目：浏览量 + 评论数综合热度 */
 export interface HotArticleItem {
+  publishedAt: string;
+  reactions: { emoji: string; count: number }[];
   slug: string;
   title: string;
   views: number;
   comments: number;
-  score: number;
 }
 
-/**
- * 热点文章：浏览量权重 1、评论数权重 10，
- * 按综合热度倒序取前 5 篇
- */
-export async function getHotArticles(limit = 5): Promise<HotArticleItem[]> {
+export async function getArticleRanking(): Promise<HotArticleItem[]> {
   const articles = await getMergedArticles();
+  const reactions = new Map<string, HotArticleItem["reactions"]>();
+  const rows = getDb().prepare(`
+    SELECT a.slug, e.emoji, e.count FROM article_emojis e
+    JOIN articles a ON a.id = e.articleId
+    WHERE a.deletedAt IS NULL AND e.count > 0
+    ORDER BY e.count DESC, e.emoji
+  `).all() as { slug: string; emoji: string; count: number }[];
+  for (const { slug, emoji, count } of rows) {
+    if (!VALID_EMOJIS.includes(emoji)) continue;
+    const list = reactions.get(slug) ?? [];
+    list.push({ emoji, count });
+    reactions.set(slug, list);
+  }
   return articles
     .map((article) => ({
+      publishedAt: article.publishedAt,
+      reactions: reactions.get(article.slug) ?? [],
       slug: article.slug,
       title: article.title,
       views: article.views,
       comments: article.commentCount,
-    }))
-    .map((item) => ({ ...item, score: item.views + item.comments * 10 }))
-    .sort((a, b) => b.score - a.score)
-    .slice(0, limit);
+    }));
 }
 
 /**
@@ -262,10 +231,8 @@ export async function getHotArticles(limit = 5): Promise<HotArticleItem[]> {
  * 按时间倒序（最新在前）
  */
 export async function getCommentsForArticle(slug: string): Promise<Comment[]> {
-  const userComments = await readUserComments();
-  return [...(userComments[slug] ?? [])].sort(
-    (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
-  );
+  const comments = await readUserComments(slug);
+  return comments[slug] ?? [];
 }
 
 /**
@@ -273,63 +240,33 @@ export async function getCommentsForArticle(slug: string): Promise<Comment[]> {
  * 按时间倒序
  */
 export async function getAllCommentsForStudio(): Promise<StudioComment[]> {
-  const [articles, userComments] = await Promise.all([
-    getMergedArticles(true),
-    readUserComments(),
-  ]);
-  const titles = new Map(articles.map((a) => [a.slug, a.title]));
-  const list: StudioComment[] = [];
-
-  for (const comments of Object.values(userComments)) {
-    for (const comment of comments) {
-      list.push({
-        ...comment,
-        articleTitle: titles.get(comment.articleSlug) ?? "（文章已删除）",
-      });
-    }
-  }
-
-  return list.sort(
-    (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
-  );
+  const rows = getDb().prepare(`
+    SELECT c.id,c.parentId,c.nicknameSnapshot nickname,c.visitorId,c.content,c.createdAt,c.isAuthor,c.likes,
+      c.quote,c.anchorId,a.slug articleSlug,a.title articleTitle
+    FROM comments c JOIN articles a ON c.articleId=a.id
+    WHERE c.deletedAt IS NULL AND a.deletedAt IS NULL
+    UNION ALL
+    SELECT c.id,c.parentId,c.nickname,c.visitorId,c.content,c.createdAt,c.isAuthor,c.likes,
+      NULL,NULL,'share:'||s.id,'分享 · '||coalesce(nullif(s.title,''),substr(s.text,1,48))
+    FROM share_comments c JOIN shares s ON c.shareId=s.id
+    WHERE c.deletedAt IS NULL AND s.deletedAt IS NULL
+    ORDER BY createdAt DESC`).all();
+  return rows.map(row => ({ ...row, isAuthor: Boolean(row.isAuthor) })) as unknown as StudioComment[];
 }
 
 /** 消息已读时间在 app_meta 中的键 */
 const MESSAGES_READ_KEY = "studio_messages_read_at";
-/** 博主回复使用的昵称，不计入未读消息 */
-const AUTHOR_NICKNAME = "博主";
-
-/**
- * 未读消息数：
- * - 首次调用把当前时间记为已读，历史评论不再提示
- * - 只统计晚于已读时间、且非博主本人发布的评论
- */
-export async function getUnreadCommentCount(): Promise<number> {
-  const readAt = await readAppMeta(MESSAGES_READ_KEY);
-  if (!readAt) {
-    await writeAppMeta(MESSAGES_READ_KEY, new Date().toISOString());
-    return 0;
-  }
-  const readTime = new Date(readAt).getTime();
-  if (!Number.isFinite(readTime)) return 0;
-
-  const comments = await getAllCommentsForStudio();
-  const now = Date.now();
-  return comments.filter((comment) => {
-    if (comment.nickname === AUTHOR_NICKNAME) return false;
-    const createdTime = new Date(comment.createdAt).getTime();
-    // 忽略未来时间戳（历史种子数据的发布时间可能晚于当前时刻），避免角标永久无法清除
-    return (
-      Number.isFinite(createdTime) &&
-      createdTime > readTime &&
-      createdTime <= now
-    );
-  }).length;
+export async function unreadMessageIds(comments: StudioComment[], until: string) {
+  const previous=await readAppMeta(MESSAGES_READ_KEY);
+  const since=previous?Date.parse(previous):0;
+  return comments.filter(c=>!c.isAuthor && c.content!=="此评论已撤回" &&
+    Date.parse(c.createdAt)>since && c.createdAt<=until).map(c=>c.id);
 }
 
-/** 标记消息为已读（当前时间） */
-export async function markMessagesRead(): Promise<void> {
-  await writeAppMeta(MESSAGES_READ_KEY, new Date().toISOString());
+// 只推进到列表获取时的时间。打开列表后才收到的留言继续计为未读。
+export function markMessagesRead(until:string) {
+  getDb().prepare(`INSERT INTO app_meta(key,value) VALUES(?,?)
+    ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE value<excluded.value`).run(MESSAGES_READ_KEY,until);
 }
 
 /**
@@ -337,17 +274,5 @@ export async function markMessagesRead(): Promise<void> {
  * 评论不存在时返回 false。
  */
 export async function deleteCommentById(id: string): Promise<boolean> {
-  return deleteUserComment(id);
-}
-
-/**
- * 点赞 / 取消点赞评论
- * @param delta +1 点赞；-1 取消
- */
-export async function likeComment(
-  id: string,
-  delta: number = +1
-): Promise<number | null> {
-  const { adjustUserCommentLike } = await import("@/lib/server/store");
-  return adjustUserCommentLike(id, delta >= 0 ? +1 : -1);
+  return (await deleteUserComment(id)) || deleteShareComment(id);
 }

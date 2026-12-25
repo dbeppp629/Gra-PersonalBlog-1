@@ -9,8 +9,7 @@
  */
 import { Suspense } from "react";
 import Link from "next/link";
-import { ArrowLeft } from "lucide-react";
-import { StudioAuthGuard } from "@/components/studio/studio-auth-guard";
+import { requireStudio } from "@/components/studio/studio-auth-guard";
 import { EditorContent } from "@/components/studio/editor-content";
 
 /**
@@ -24,7 +23,6 @@ function EditorLoading() {
           href="/studio"
           className="inline-flex items-center gap-1 text-sm text-[color:var(--color-ink-soft)]/60"
         >
-          <ArrowLeft className="w-4 h-4" />
           返回
         </Link>
         <h1 className="font-display text-3xl font-black">加载中...</h1>
@@ -38,12 +36,11 @@ function EditorLoading() {
 /**
  * 编辑器页面根组件
  */
-export default function EditorPage() {
+export default async function EditorPage() {
+  await requireStudio("/studio/editor");
   return (
-    <StudioAuthGuard>
-      <Suspense fallback={<EditorLoading />}>
-        <EditorContent />
-      </Suspense>
-    </StudioAuthGuard>
+    <Suspense fallback={<EditorLoading />}>
+      <EditorContent />
+    </Suspense>
   );
 }

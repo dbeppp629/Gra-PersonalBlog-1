@@ -283,7 +283,7 @@ export function VideoChaptersModal({
       {/* 章节列表：点击时间可跳转预览 */}
       <ul className="max-h-40 overflow-y-auto divide-y divide-[color:var(--color-line)] mb-4">
         {chapters.length === 0 && (
-          <li className="py-3 text-xs text-[color:var(--color-ink-soft)]/50">暂无章节：先播放视频到目标位置，再点"在当前时间添加"</li>
+          <li className="py-3 text-xs text-[color:var(--color-ink-soft)]/50">暂无章节：先播放视频到目标位置，再点「在当前时间添加」</li>
         )}
         {chapters.map((ch, i) => (
           <li key={i} className="py-2 flex items-center gap-3 text-sm">
@@ -335,7 +335,7 @@ function ModalShell({
 }) {
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-[var(--color-onyx)]/60 p-4">
-      <div className="w-full max-w-xl bg-[var(--color-paper)] border-4 border-[var(--color-ink)] shadow-2xl">
+      <div className="ui-panel w-full max-w-xl bg-[var(--color-paper)] border-4 border-[var(--color-ink)] shadow-2xl">
         <div className="flex items-center justify-between px-4 py-3 border-b border-[color:var(--color-line)]">
           <h4 className="font-semibold text-sm">{title}</h4>
           <button onClick={onClose} className="p-1 rounded hover:bg-[color:var(--color-line)]/40">

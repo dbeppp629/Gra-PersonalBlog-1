@@ -1,12 +1,12 @@
 /**
- * 编辑器媒体选择弹窗：从媒体库选图（单图 / 图集 / 封面），或插入歌单里的网易云歌曲
+ * 编辑器媒体选择弹窗：从媒体库选图（单图 / 图集 / 封面），或插入歌单里的歌曲
  */
 "use client";
 
 import { useEffect, useState } from "react";
 import { X } from "lucide-react";
 import { escapeHtmlAttribute } from "@/lib/utils";
-import { neteaseEmbedUrl } from "@/lib/media-links";
+import { neteaseEmbedUrl, parseKugouUrl } from "@/lib/media-links";
 import type { MediaItem } from "@/lib/server/media";
 import type { Share } from "@/lib/server/shares";
 
@@ -44,7 +44,7 @@ export function MediaPickerModal({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-[var(--color-onyx)]/60 p-4">
-      <div className="w-full max-w-3xl border-4 border-[var(--color-ink)] bg-[var(--color-paper)] shadow-2xl">
+      <div className="ui-panel w-full max-w-3xl border-4 border-[var(--color-ink)] bg-[var(--color-paper)] shadow-2xl">
         <div className="flex items-center justify-between border-b-4 border-[var(--color-ink)] px-5 py-3">
           <h4 className="font-display text-3xl font-black">
             <span className="marker-title">{mode === "images" ? "从媒体库选图" : "插入歌曲"}</span>
@@ -59,7 +59,7 @@ export function MediaPickerModal({
             <p className="py-8 text-lg">媒体库里还没有图片，先在“媒体库”上传，或直接用“插入图片”。</p>
           )}
           {loaded && mode === "music" && tracks.length === 0 && (
-            <p className="py-8 text-lg">歌单还是空的，请先在“关于我”的分享里添加网易云歌曲。</p>
+            <p className="py-8 text-lg">歌单还是空的，请先在“关于我”的分享里添加歌曲。</p>
           )}
 
           {mode === "images" && (
@@ -75,7 +75,7 @@ export function MediaPickerModal({
                     {/* eslint-disable-next-line @next/next/no-img-element */}
                     <img src={m.url} alt="" className="h-full w-full object-cover" />
                     {on && (
-                      <span className="absolute right-1 top-1 rounded-full bg-[var(--color-primary)] px-2 text-sm font-black text-white">
+                      <span className="absolute right-1 top-1 rounded-full bg-[var(--color-primary)] px-2 text-sm font-black text-primary-contrast">
                         {selected.indexOf(m.id) + 1}
                       </span>
                     )}
@@ -90,14 +90,17 @@ export function MediaPickerModal({
               {tracks.map((t) => (
                 <li key={t.id}>
                   <button
-                    onClick={() =>
-                      onInsertHtml(
-                        `<iframe src="${                        neteaseEmbedUrl(t.url)}" width="100%" height="86" frameborder="0" loading="lazy"></iframe>`
-                      )
-                    }
+                    onClick={() => {
+                      const link = parseKugouUrl(t.url);
+                      onInsertHtml(link
+                        ? `<p><a href="${escapeHtmlAttribute(link)}" target="_blank" rel="noopener noreferrer">在酷狗音乐收听《${escapeHtmlAttribute(t.title)}》</a></p>`
+                        : `<iframe src="${neteaseEmbedUrl(t.url)}" width="100%" height="86" frameborder="0" loading="lazy"></iframe>`
+                      );
+                    }}
                     className="mag-link flex w-full items-baseline justify-between gap-4 bg-[color:var(--color-line)]/15 px-4 py-3 text-left hover:bg-[var(--color-accent)]"
                   >
                     <span className="truncate font-display text-2xl font-black">{t.title}</span>
+                    <span className="shrink-0 text-xs">{parseKugouUrl(t.url) ? "酷狗外链" : "网易云"}</span>
                   </button>
                 </li>
               ))}
@@ -122,7 +125,7 @@ export function MediaPickerModal({
               组成图集
             </button>
             <button
-              className={`${pill} bg-[var(--color-primary)] text-white`}
+              className={`${pill} bg-[var(--color-primary)] text-primary-contrast`}
               disabled={chosen.length !== 1}
               onClick={() => onSetCover(chosen[0].url)}
             >

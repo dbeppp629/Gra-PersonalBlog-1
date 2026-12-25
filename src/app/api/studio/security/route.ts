@@ -37,7 +37,7 @@ export async function GET(request: Request) {
     });
   } catch {
     return NextResponse.json(
-      { error: "读取安全设置失败，请稍后重试" },
+      { error: "读取登录管理失败，请稍后重试" },
       { status: 500 }
     );
   }

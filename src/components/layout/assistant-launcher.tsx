@@ -3,8 +3,10 @@
 /**
  * 站点智能体：点击侧栏月亮图标打开对话面板
  */
+import { usePathname } from "next/navigation";
 import Link from "next/link";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { flyIcon } from "../motion/feedback";
+import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 
 interface Message {
   role: "user" | "assistant";
@@ -14,28 +16,111 @@ interface Message {
 const GREETING: Message = {
   role: "assistant",
   content:
-    "你好，我是 Moon 的站点智能体。可以问我这里有哪些文章、内容讲了什么，或者网站有哪些功能。",
+    "你好，我是 Moon 的站点助手。可以聊文章，也可以帮你从「关于我」里挑电影、找游戏、选歌或找网站。",
 };
 const SUGGESTIONS = [
   "详细讲讲最新一篇文章",
+  "从分享里看，博主有哪些兴趣？",
   "怎么搜索或按标签找文章？",
   "怎样发表评论或发表段落批注？",
 ];
+const ABOUT_SUGGESTIONS = [
+  "推荐两部博主看过的高分作品",
+  "有哪些适合周末玩的 Switch 游戏？",
+  "想在夜里听歌，唱片架里有什么推荐？",
+  "网络集里有哪些设计工具？",
+  "最近的照片和视频记录了什么？",
+];
 
-/** 把回复中的 /articles/xxx 路径渲染为站内链接 */
 function renderReply(text: string, onNavigate: () => void) {
-  return text.split(/(\/articles\/[\w-]+)/g).map((part, i) =>
-    /^\/articles\/[\w-]+$/.test(part) ? (
-      <Link key={i} href={part} onClick={onNavigate} className="agent-link">
-        {part}
-      </Link>
-    ) : (
-      part
-    )
+  return text.split(/(\/(?:articles\/[\w-]+|about\b(?:\?share=[\w-]+)?))/g).map((part, i) => {
+    if (i % 2 === 0) return part;
+    const label = part === "/about" ? "关于我" : part.startsWith("/about?") ? "查看分享" : "阅读文章";
+    return <Link key={i} href={part} onClick={onNavigate} className="agent-link">{label}</Link>;
+  });
+}
+
+const OpenAssistant = createContext<() => void>(() => {});
+
+function MoonCover() {
+  return (
+    <svg viewBox="0 0 204 204" className="moon-cover assistant-mark" aria-hidden="true">
+      <circle cx="102" cy="102" r="99" fill="var(--color-accent)" stroke="var(--color-onyx)" strokeWidth="5"/>
+      <path fill="var(--color-onyx)"
+        d="M102 33 C63 33 33 64 33 104 S64 175 102 175 C140 175 171 144 171 105
+           C156 130 124 136 104 117 A21 21 0 0 0 86 81 Q82 54 102 33Z"/>
+      <g className="ai-eyes" fill="var(--color-mist)">
+        <circle cx="67" cy="99" r="9.5"/>
+        <circle cx="95" cy="99" r="9.5"/>
+      </g>
+      <path className="ai-spark" fill="var(--color-primary)"
+        d="M140 38 147 61 170 68 147 75 140 98 133 75 111 68 133 61Z"/>
+    </svg>
   );
 }
 
-export function AssistantLauncher({ children }: { children: ReactNode }) {
+export function AssistantLauncher({ placement }: { placement: "profile" | "floating" }) {
+  const open = useContext(OpenAssistant);
+  const profile = placement === "profile";
+
+  return (
+    <button type="button" aria-haspopup="dialog" aria-label="打开网站 AI 助手"
+      className={profile ? "home-profile-trigger" : "floating-assistant"}
+      onClick={open}>
+      <span className="home-profile-art" aria-hidden="true">
+        <MoonCover />
+      </span>
+      {profile && <span className="home-profile-hint">网站助手</span>}
+    </button>
+  );
+}
+
+export function AssistantProvider({ children }: { children: ReactNode }) {
+  const pathname = usePathname();
+  if (pathname.startsWith("/studio")) return <>{children}</>;
+  return <PublicAssistant>{children}</PublicAssistant>;
+}
+
+function FloatingAssistant({ open }: { open: boolean }) {
+  const path = usePathname();
+  useEffect(() => {
+    if (path !== "/" || open) return;
+    const button = document.querySelector<HTMLElement>(".floating-assistant");
+    const origin = document.querySelector<HTMLElement>("main aside .home-profile-trigger");
+    const art = origin?.querySelector<HTMLElement>(".home-profile-art");
+    if (!button || !origin || !art) return;
+    let flight: Animation | undefined;
+    let docked: boolean | undefined;
+    const observer = new IntersectionObserver(([entry]) => {
+      const rect = art.getBoundingClientRect();
+      const next = entry.intersectionRatio < .88 || !rect.width;
+      if (next === docked) return;
+      const animate = docked !== undefined && rect.width && rect.top < innerHeight;
+      docked = next;
+      flight?.cancel();
+      origin.inert = next;
+      origin.toggleAttribute("data-docked", next);
+      button.hidden = !next && !animate;
+      if (!animate) return;
+      const dock = button.getBoundingClientRect();
+      button.hidden = !next;
+      flight = next ? flyIcon(button, rect, dock) : flyIcon(art, dock, rect);
+    }, { rootMargin: "-68px 0px 0px 0px", threshold: .88 });
+    observer.observe(origin);
+    return () => {
+      observer.disconnect();
+      flight?.cancel();
+      origin.inert = false;
+      origin.removeAttribute("data-docked");
+      button.hidden = false;
+    };
+  }, [path, open]);
+  return open ? null : <AssistantLauncher placement="floating" />;
+
+}
+
+function PublicAssistant({ children }: { children: ReactNode }) {
+  const onAbout = usePathname() === "/about";
   const [open, setOpen] = useState(false);
   const [messages, setMessages] = useState<Message[]>([GREETING]);
   const [input, setInput] = useState("");
@@ -47,9 +132,11 @@ export function AssistantLauncher({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (!open) return;
     inputRef.current?.focus();
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && setOpen(false);
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    const dismiss = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setOpen(false);
+    };
+    window.addEventListener("keydown", dismiss);
+    return () => window.removeEventListener("keydown", dismiss);
   }, [open]);
 
   useEffect(() => {
@@ -69,6 +156,7 @@ export function AssistantLauncher({ children }: { children: ReactNode }) {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
+          shelf: onAbout ? document.querySelector<HTMLElement>(".about-board .about-content")?.dataset.filter : undefined,
           messages: next.filter((m) => m !== GREETING),
         }),
       });
@@ -86,20 +174,14 @@ export function AssistantLauncher({ children }: { children: ReactNode }) {
 
   return (
     <>
-      <button
-        type="button"
-        className="home-profile-trigger"
-        aria-label="打开站点智能体"
-        aria-haspopup="dialog"
-        onClick={() => setOpen(true)}
-      >
+      <OpenAssistant.Provider value={() => setOpen(true)}>
         {children}
-        <span className="home-profile-hint">点击唤醒网站助手</span>
-      </button>
+        <FloatingAssistant open={open} />
+      </OpenAssistant.Provider>
       {open && (
         <div className="agent-panel" role="dialog" aria-label="网站助手">
-          <div className="agent-head">
-            <strong>网站助手</strong>
+          <div className="agent-head" data-thinking={loading || undefined} data-replied={(!loading && messages.at(-1)?.role === "assistant" && messages.length > 1) || undefined}>
+            <strong><MoonCover />网站助手</strong>
             <span>
               <button
                 type="button"
@@ -125,7 +207,7 @@ export function AssistantLauncher({ children }: { children: ReactNode }) {
             ))}
             {messages.length === 1 && (
               <div className="agent-suggest">
-                {SUGGESTIONS.map((s) => (
+                {(onAbout ? ABOUT_SUGGESTIONS : SUGGESTIONS).map((s) => (
                   <button key={s} type="button" onClick={() => send(s)}>
                     {s}
                   </button>

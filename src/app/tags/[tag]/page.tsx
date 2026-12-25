@@ -4,13 +4,28 @@
  * - 支持分页
  */
 import type { Metadata } from "next";
+import { cache } from "react";
 import Link from "next/link";
-import { Tag as TagIcon, ArrowLeft } from "lucide-react";
 import { getMergedArticles } from "@/lib/server/articles-server";
+import { PAGE_SIZE } from "@/lib/article-list";
+import { Pagination } from "@/components/articles/pagination";
 import { ArticleList } from "@/components/articles/article-list";
 
 // 标签结果需包含运行时新建的文章
 export const dynamic = "force-dynamic";
+
+// 优先匹配原名，避免把名称中真实存在的 %20 等字符再次解码。
+const loadCategory = cache(async (value: string) => {
+  const all = await getMergedArticles();
+  let tagName = value;
+  if (value.includes("%") && !all.some(a => a.tags.includes(value))) {
+    try {
+      const decoded = decodeURIComponent(value);
+      if (all.some(a => a.tags.includes(decoded))) tagName = decoded;
+    } catch { /* 标签可以包含单独的百分号 */ }
+  }
+  return { tagName, articles: all.filter(a => a.tags.includes(tagName)) };
+});
 
 /**
  * 标签页面元数据
@@ -21,8 +36,7 @@ export async function generateMetadata({
 }: {
   params: Promise<{ tag: string }>;
 }): Promise<Metadata> {
-  const { tag } = await params;
-  const tagName = decodeURIComponent(tag);
+  const { tagName } = await loadCategory((await params).tag);
   return {
     title: `标签：${tagName}`,
     description: `所有带 "${tagName}" 标签的文章`,
@@ -34,61 +48,27 @@ export async function generateMetadata({
  * Next.js 16 中 params 是 Promise，需要 await
  */
 export default async function TagPage({
-  params,
+  params, searchParams,
 }: {
+  searchParams: Promise<{ page?: string | string[] }>;
   params: Promise<{ tag: string }>;
 }) {
-  const { tag } = await params;
-  const tagName = decodeURIComponent(tag);
+  const { tagName, articles } = await loadCategory((await params).tag);
 
-  // 获取该标签下的所有文章（含用户新建）
-  const articles = (await getMergedArticles()).filter((a) => a.tags.includes(tagName));
-
-  // 如果没有任何文章带该标签，显示 404
-  if (articles.length === 0) {
-    return (
-      <div className="text-center py-16">
-        <h1 className="text-2xl font-serif font-bold mb-4">标签 "{tagName}" 暂无文章</h1>
-        <Link
-          href="/"
-          className="inline-flex items-center gap-1 text-primary hover:underline"
-        >
-          <ArrowLeft className="w-4 h-4" />
-          返回首页
-        </Link>
-      </div>
-    );
-  }
+  const { page } = await searchParams;
+  const totalPages = Math.max(1, Math.ceil(articles.length / PAGE_SIZE));
+  const currentPage = Math.min(totalPages, Math.max(1, typeof page === "string" ? parseInt(page, 10) || 1 : 1));
+  const startIndex = (currentPage - 1) * PAGE_SIZE;
 
   return (
     <div>
-      {/* 返回链接 */}
-      <Link
-        href="/"
-        className="inline-flex items-center gap-1 text-sm text-[color:var(--color-ink-soft)]/60 hover:text-[var(--color-primary)] transition-colors mb-6"
-      >
-        <ArrowLeft className="w-4 h-4" />
-        返回文章列表
-      </Link>
-
-      {/* 标签头部：统一卡片样式 + 左侧强调色条 */}
-      <header className="ui-card relative mb-8 p-6 pl-8 overflow-hidden">
-        <span className="absolute left-0 top-0 bottom-0 w-1.5 bg-[var(--color-primary)]" />
-        <div className="flex items-center gap-3">
-          <div className="w-12 h-12 rounded-full bg-[var(--color-primary)] text-[var(--color-primary-contrast)] flex items-center justify-center">
-            <TagIcon className="w-6 h-6" />
-          </div>
-          <div>
-            <h1 className="text-2xl font-serif font-bold">#{tagName}</h1>
-            <p className="text-sm text-[color:var(--color-ink-soft)]/60">
-              共 {articles.length} 篇相关文章
-            </p>
-          </div>
-        </div>
+      <Link href="/" className="folio-back">返回文章列表</Link>
+      <header className="index-heading">
+        <h1 className="mag-heading"><span className="marker-title">#{tagName}</span></h1>
+        <span>{articles.length} 篇文章</span>
       </header>
-
-      {/* 文章列表 */}
-      <ArticleList articles={articles} />
+      <ArticleList articles={articles.slice(startIndex, startIndex + PAGE_SIZE)} startIndex={startIndex} tag={tagName} category />
+      <Pagination currentPage={currentPage} totalPages={totalPages} basePath={"/tags/" + encodeURIComponent(tagName)} />
     </div>
   );
 }

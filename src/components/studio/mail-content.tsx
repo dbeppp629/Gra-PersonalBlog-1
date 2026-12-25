@@ -3,15 +3,19 @@
  *
  * - 查看 / 修改 SMTP 配置（保存到数据库，优先于 .env.local）
  * - 发送测试邮件验证配置
- * - 展示近 7 天发送成功 / 失败数量与最近发送日志
+ * - 展示近 7 天SMTP 接收 / 失败数量与最近发送日志
  */
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
-import Link from "next/link";
+import { useInitialLoad } from "./use-initial-load";
+
+import {useRouter} from "next/navigation";
+import { useCallback, useState } from "react";
+import { ConfirmDialog } from "@/components/ui/confirm-dialog";
+import { formatTime } from "@/lib/utils";
+import { StudioHeading } from "./studio-heading";
 import {
   AlertTriangle,
-  ArrowLeft,
   CheckCircle2,
   Loader2,
   Mail,
@@ -34,6 +38,8 @@ interface MailLogEntry {
   toEmail: string;
   subject: string;
   status: "sent" | "failed";
+  messageId?: string;
+  smtpCode?: number;
   error?: string;
   createdAt: string;
 }
@@ -46,6 +52,10 @@ interface MailStats {
 }
 
 interface MailData {
+  pending: number;
+  origin:string;
+  originFromEnv:boolean;
+  queue:{id:string;recipient:string;kind:string;dueAt:string;attempts:number;sending:boolean}[];
   config: MailConfigView;
   stats: MailStats;
   logs: MailLogEntry[];
@@ -53,6 +63,7 @@ interface MailData {
 
 /** 表单状态 */
 interface MailForm {
+  siteUrl: string;
   host: string;
   port: string;
   secure: boolean;
@@ -61,17 +72,14 @@ interface MailForm {
   from: string;
 }
 
-const inputClass =
-  "w-full border-0 border-b-4 border-[var(--color-ink)] bg-[color:var(--color-line)]/20 px-4 py-3 text-lg outline-none focus:bg-[var(--color-accent)]/40 focus:border-[var(--color-primary)]";
 
-/** 统一时间展示 */
-function formatTime(iso: string): string {
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return "—";
-  return date.toLocaleString("zh-CN", { hour12: false });
-}
-
-export function MailContent() {
+export function MailContent({children}:{children:React.ReactNode}) {
+  const router=useRouter();
+  const [cancelId,setCancelId]=useState("");
+  const [refreshing,setRefreshing]=useState(false);
+  const [recipient,setRecipient]=useState("");
+  const [status,setStatus]=useState("");
+  const [days,setDays]=useState("");
   const [data, setData] = useState<MailData | null>(null);
   const [loadError, setLoadError] = useState("");
   const [notice, setNotice] = useState("");
@@ -79,6 +87,7 @@ export function MailContent() {
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
   const [form, setForm] = useState<MailForm>({
+    siteUrl: "",
     host: "",
     port: "465",
     secure: true,
@@ -94,9 +103,9 @@ export function MailContent() {
   const [testTo, setTestTo] = useState("");
 
   /** 加载配置、统计与日志 */
-  const load = useCallback(async () => {
+  const load = useCallback(async (query = "", syncConfig = true) => {
     try {
-      const res = await fetch("/api/studio/mail", { cache: "no-store" });
+      const res = await fetch("/api/studio/mail"+query, { cache: "no-store" });
       const body = await res.json().catch(() => null);
       if (!res.ok) {
         setLoadError(body?.error ?? "加载失败，请稍后重试");
@@ -104,7 +113,8 @@ export function MailContent() {
       }
       const next = body as MailData;
       setData(next);
-      setForm({
+      if(syncConfig)setForm({
+        siteUrl: next.origin,
         host: next.config.host,
         port: String(next.config.port),
         secure: next.config.secure,
@@ -119,9 +129,8 @@ export function MailContent() {
     }
   }, []);
 
-  useEffect(() => {
-    load();
-  }, [load]);
+  useInitialLoad(load);
+  const filters="?"+new URLSearchParams({recipient,status,days});
 
   /** 保存配置 */
   const handleSave = async (event: React.FormEvent) => {
@@ -135,6 +144,7 @@ export function MailContent() {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
+          siteUrl: form.siteUrl.trim(),
           host: form.host.trim(),
           port: Number(form.port),
           secure: form.secure,
@@ -152,7 +162,7 @@ export function MailContent() {
         return;
       }
       setSaveFeedback({ ok: true, text: "保存成功，可发送测试邮件确认" });
-      await load();
+      await load(filters);
     } catch {
       setSaveFeedback({ ok: false, text: "网络错误，请稍后重试" });
     } finally {
@@ -174,10 +184,11 @@ export function MailContent() {
       const body = await res.json().catch(() => null);
       if (!res.ok) {
         setActionError(body?.error ?? "发送失败，请检查配置");
+        await load(filters,false);
         return;
       }
-      setNotice("测试邮件已发送，请到收件箱确认（也请留意垃圾邮件）");
-      await load();
+      setNotice("SMTP 已接收测试邮件，请检查收件箱和垃圾邮件。");
+      await load(filters,false);
     } catch {
       setActionError("网络错误，请稍后重试");
     } finally {
@@ -186,42 +197,50 @@ export function MailContent() {
   };
 
   if (!data) {
-    return (
-      <div className="py-16 text-center text-sm text-[color:var(--color-ink-soft)]/60">
-        {loadError || "加载邮箱设置…"}
-      </div>
-    );
+    return <div>
+      <StudioHeading title="邮件中心"/>
+      {loadError ? <p role="alert">{loadError} <button className="ui-text-action font-bold" onClick={()=>void load()}>重试</button></p>
+        : <p role="status">正在加载…</p>}
+    </div>;
   }
 
   const { config, stats, logs } = data;
+  const busy=saving||testing||refreshing;
+  const dirty=form.siteUrl!==data.origin || !!form.pass || form.host!==config.host || form.user!==config.user ||
+    form.port!==String(config.port) || form.secure!==config.secure || form.from!==config.from;
+  async function refreshQueue(id?:string,cancel=false,reset=false){
+    if(busy)return;
+    setRefreshing(true);
+    setCancelId("");
+    if(reset){setRecipient("");setDays("");setStatus("")}
+    try{
+      setActionError("");
+      if(id){
+        const result=await fetch("/api/studio/mail",{method:"PATCH",body:JSON.stringify({id,cancel})});
+        if(!result.ok)setActionError("队列已变化，请刷新后重试");
+      }
+      await load(reset?"":filters,false);
+      if(!id || cancel)router.refresh();
+    }catch{setActionError("无法刷新邮件，请重试")}
+    finally{setRefreshing(false)}
+  }
 
   return (
     <div className="pb-16">
-      {/* 顶部标题 */}
-      <div className="flex flex-wrap items-center justify-between gap-4 mb-8">
-        <div>
-          <Link
-            href="/studio"
-            className="inline-flex items-center gap-1 text-base font-bold text-[color:var(--color-ink-soft)]/70 hover:text-[var(--color-primary)] transition-colors mb-6"
-          >
-            <ArrowLeft className="w-4 h-4" />
-            返回工作台
-          </Link>
-          <h1 className="font-display text-6xl lg:text-8xl font-black leading-none tracking-tight"><span className="marker-title">邮箱设置</span></h1>
-          <p className="mt-4 text-base text-[color:var(--color-ink-soft)]/70">
-            评论回复通知的 SMTP 配置与发送记录
-          </p>
-        </div>
+      <StudioHeading title="邮件中心">
         <span
-          className={`shrink-0 px-4 py-2 rounded-full text-sm font-black ${
+          className={`shrink-0 px-4 py-2 text-sm font-black ${
             config.configured
               ? "bg-[var(--color-accent)] text-[var(--color-onyx)]"
-              : "bg-[var(--color-primary)] text-white"
+              : "bg-[var(--color-primary)] text-primary-contrast"
           }`}
         >
-          {config.configured ? "已配置" : "未配置"}
+          {!config.configured?"未配置":"SMTP 已配置"}
         </span>
-      </div>
+      </StudioHeading>
+      <ConfirmDialog open={!!cancelId} title="取消发送？" description="取消认领邮件后，本次验证码申请也会失效。"
+        confirmText="取消发送" cancelText="保留邮件" onCancel={()=>setCancelId("")} onConfirm={()=>void refreshQueue(cancelId,true)}/>
+      {loadError && <p role="alert">{loadError} <button className="ui-text-action" onClick={()=>void refreshQueue()}>重试</button></p>}
 
       {notice && (
         <p className="mb-4 text-base font-bold text-[var(--color-primary)]" role="status">
@@ -239,29 +258,30 @@ export function MailContent() {
           尚未完成配置，评论被回复时不会发送通知邮件。
         </p>
       )}
+      {config.configured && !data.origin && <p className="mb-5 border-l-4 border-ink pl-3 text-sm font-bold">邮箱验证码可正常申请。{data.originFromEnv ? "SITE_URL 不是有效的公开 HTTPS 根地址。" : "暂未配置博客公开地址。"}回复邮件仅展示文字，不附对话和退订链接。</p>}
       {stats.failed > 0 && (
         <p className="mb-4 flex items-start gap-2 text-base font-bold text-[var(--color-danger)]">
           <AlertTriangle className="mt-1 w-4 h-4 shrink-0" />
-          近 7 天有 {stats.failed} 封邮件发送失败，请检查配置或查看下方失败原因。
+          近 7 天有 {stats.failed} 次发送尝试失败，请检查配置或查看下方失败原因。
         </p>
       )}
 
       {/* 发送统计 */}
-      <section className="bg-[var(--color-onyx)] text-[#f3efe5] p-6 sm:p-8 mb-6">
+      <section className="rounded-2xl bg-[var(--color-onyx)] text-mist p-6 sm:p-8 mb-6">
         <div className="flex items-center gap-3 mb-6">
           <Mail className="w-6 h-6 text-[var(--color-accent)]" />
           <h2 className="font-display text-3xl font-black">发送概览</h2>
         </div>
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-6">
           {[
-            { label: "近 7 天成功", value: stats.sent },
+            { label: "近 7 天已接收", value: stats.sent },
             { label: "近 7 天失败", value: stats.failed },
-            { label: "累计成功", value: stats.sentTotal },
+            { label: "累计已接收", value: stats.sentTotal },
             { label: "累计失败", value: stats.failedTotal },
           ].map((item) => (
             <div key={item.label}>
               <div className="font-display text-7xl font-black leading-none text-[var(--color-accent)]">{item.value}</div>
-              <div className="mt-3 text-base font-bold text-[#f3efe5]/80">
+              <div className="mt-3 text-base font-bold text-mist/80">
                 {item.label}
               </div>
             </div>
@@ -270,13 +290,15 @@ export function MailContent() {
       </section>
 
       {/* SMTP 配置 */}
-      <section className="border-t-[6px] border-[var(--color-ink)] pt-6 mb-14">
-        <h2 className="font-display text-5xl font-black mb-3"><span className="marker-title">SMTP 配置</span></h2>
-        <p className="mb-8 text-base text-[color:var(--color-ink-soft)]/70">
+      {children}
+      <details className="rule-sheet smtp-settings" open={!config.configured || undefined}>
+        <summary>SMTP 配置<small>{config.configured?"已配置 · "+config.host:"待配置"}</small></summary>
+        <p className="my-5 text-sm text-ink-soft">
           保存后立即生效，无需重启服务。密码保存在本地数据库中，不会回显。
         </p>
 
-        <form onSubmit={handleSave} className="space-y-4">
+        <form onSubmit={handleSave} onChange={()=>setSaveFeedback(null)}>
+          <fieldset disabled={busy} className="min-w-0 space-y-4">
           <div className="grid gap-4 sm:grid-cols-2">
             <div>
               <label htmlFor="mail-host" className="block text-sm font-black mb-2">
@@ -289,7 +311,7 @@ export function MailContent() {
                 onChange={(event) => setForm({ ...form, host: event.target.value })}
                 placeholder="smtp.163.com"
                 required
-                className={inputClass}
+                className="ui-field"
               />
             </div>
             <div>
@@ -304,7 +326,7 @@ export function MailContent() {
                 min={1}
                 max={65535}
                 required
-                className={inputClass}
+                className="ui-field"
               />
             </div>
           </div>
@@ -321,7 +343,7 @@ export function MailContent() {
                 onChange={(event) => setForm({ ...form, user: event.target.value })}
                 placeholder="your@163.com"
                 required
-                className={inputClass}
+                className="ui-field"
               />
             </div>
             <div>
@@ -335,7 +357,7 @@ export function MailContent() {
                 onChange={(event) => setForm({ ...form, pass: event.target.value })}
                 placeholder={config.hasPassword ? "已保存，留空则不修改" : "请输入授权码"}
                 autoComplete="new-password"
-                className={inputClass}
+                className="ui-field"
               />
             </div>
           </div>
@@ -350,8 +372,19 @@ export function MailContent() {
               value={form.from}
               onChange={(event) => setForm({ ...form, from: event.target.value })}
               placeholder="Moon博客 <your@163.com>"
-              className={inputClass}
+              className="ui-field"
             />
+          </div>
+
+          <div>
+            <label htmlFor="mail-site" className="block text-sm font-black mb-2">博客公开地址（可选）</label>
+            <input id="mail-site" type="url" className="ui-field" value={form.siteUrl}
+              readOnly={data.originFromEnv} placeholder="https://blog.example.com"
+              onChange={event=>setForm({...form,siteUrl:event.target.value})} />
+            <p className="mt-2 text-sm">
+              {data.originFromEnv ? "由 SITE_URL 环境变量管理。" : "请填写博客的 HTTPS 根地址。"}
+              仅用于回复通知中的对话和退订链接，邮箱验证码不需要此地址。
+            </p>
           </div>
 
           <label className="flex items-center gap-3 text-base font-bold">
@@ -368,7 +401,7 @@ export function MailContent() {
             <button
               type="submit"
               disabled={saving}
-              className="flex items-center gap-2 px-6 py-3 rounded-full bg-[var(--color-accent)] text-[var(--color-onyx)] text-base font-black transition-colors disabled:opacity-50"
+              className="studio-action studio-action-primary"
             >
               {saving && <Loader2 className="w-4 h-4 animate-spin" />}
               保存配置
@@ -392,6 +425,7 @@ export function MailContent() {
               </span>
             )}
           </div>
+          </fieldset>
         </form>
 
         {/* 测试发信 */}
@@ -406,13 +440,13 @@ export function MailContent() {
               value={testTo}
               onChange={(event) => setTestTo(event.target.value)}
               placeholder="收件邮箱"
-              className={`${inputClass} sm:max-w-xs`}
+              className="ui-field sm:max-w-xs"
             />
             <button
               type="button"
               onClick={handleTest}
-              disabled={testing || !testTo.trim()}
-              className="flex items-center gap-2 px-6 py-3 rounded-full bg-[var(--color-onyx)] text-[var(--color-accent)] text-base font-black transition-colors disabled:opacity-50"
+              disabled={busy || dirty || !config.configured || !testTo.trim()}
+              className="studio-action studio-action-primary"
             >
               {testing ? (
                 <Loader2 className="w-4 h-4 animate-spin" />
@@ -423,18 +457,36 @@ export function MailContent() {
             </button>
           </div>
         </div>
-      </section>
+        {dirty && <p className="mt-3 text-sm">请先保存配置，再发送测试邮件。</p>}
+      </details>
 
       {/* 最近发送记录 */}
-      <section className="border-t-[6px] border-[var(--color-ink)] pt-6">
-        <h2 className="font-display text-5xl font-black mb-3"><span className="marker-title">最近发送记录</span></h2>
-        <p className="mb-6 text-base text-[color:var(--color-ink-soft)]/70">
-          最多展示最近 30 条，包含评论回复通知与测试邮件。
-        </p>
+      <section className="studio-sheet">
+        <h2 className="font-display text-5xl font-black mb-3">最近发送记录 <small className="font-sans text-sm font-semibold">最多 30 条</small></h2>
+        <div className="mb-6 flex flex-wrap items-center gap-5 font-bold">
+          <b>发送队列 · {data.pending}</b>
+          <button disabled={busy} onClick={()=>void refreshQueue()} className="studio-action">{refreshing?"刷新中…":"刷新记录"}</button>
+        </div>
+        <p className="mb-4 text-sm leading-relaxed">SMTP 已接收表示发信服务器接下了邮件，无法确认是否进入收件箱。若未收到，请查看垃圾邮件和发件邮箱的退信。可用 Message-ID 核对同一封邮件的发送记录。</p>
+        {data.queue.map(job=><div key={job.id} className="flex flex-wrap gap-4 p-4 items-center mb-3 bg-onyx text-mist">
+          <strong>{job.kind}</strong><span>{job.recipient}</span>
+          <span>{job.sending?"发送中":(job.attempts?"等待重试 · ":"待发送 · ")+formatTime(job.dueAt)}</span>
+          {!job.sending&&<button className="font-bold" disabled={busy} onClick={()=>setCancelId(job.id)}>取消发送</button>}
+          {!!job.attempts&&!job.sending&&<button className="ml-auto font-black text-accent" disabled={busy} onClick={()=>void refreshQueue(job.id)}>立即重试</button>}
+        </div>)}
 
+        <form onSubmit={e=>{e.preventDefault();void refreshQueue()}}>
+          <fieldset className="mail-filters" disabled={busy}>
+          <input type="search" maxLength={254} className="ui-field" aria-label="收件人" placeholder="按收件邮箱搜索" value={recipient} onChange={e=>setRecipient(e.target.value)}/>
+          <select aria-label="投递状态" value={status} onChange={e=>setStatus(e.target.value)}><option value="">全部状态</option><option value="sent">SMTP 已接收</option><option value="failed">失败</option></select>
+          <select aria-label="发送时间" value={days} onChange={e=>setDays(e.target.value)}><option value="">全部时间</option>{[1,7,30].map(n=><option key={n} value={n}>近 {n} 天</option>)}</select>
+          <button type="submit" className="studio-action studio-action-primary">筛选</button>
+          <button type="button" className="studio-action" disabled={!recipient&&!status&&!days} onClick={()=>void refreshQueue(undefined,false,true)}>重置</button>
+          </fieldset>
+        </form>
         {logs.length === 0 ? (
-          <p className="py-6 text-lg text-[color:var(--color-ink-soft)]/60">
-            还没有发送记录。
+          <p className="py-6 text-lg text-ink-soft">
+            没有匹配的发送记录。
           </p>
         ) : (
           <ul className="space-y-3">
@@ -445,7 +497,7 @@ export function MailContent() {
                     className={`inline-flex items-center gap-1 px-2 py-0.5 font-black ${
                       log.status === "sent"
                         ? "bg-[var(--color-accent)] text-[var(--color-onyx)]"
-                        : "bg-[var(--color-primary)] text-white"
+                        : "bg-[var(--color-primary)] text-primary-contrast"
                     }`}
                   >
                     {log.status === "sent" ? (
@@ -453,16 +505,17 @@ export function MailContent() {
                     ) : (
                       <AlertTriangle className="w-3 h-3" />
                     )}
-                    {log.status === "sent" ? "成功" : "失败"}
+                    {log.status === "sent" ? "SMTP 已接收" : "发送失败"}{log.smtpCode ? " · "+log.smtpCode : ""}
                   </span>
                   <span className="font-semibold">{log.toEmail}</span>
-                  <span className="text-[color:var(--color-ink-soft)]/60">
+                  <span className="text-ink-soft">
                     {formatTime(log.createdAt)}
                   </span>
                 </div>
                 <p className="mt-1 text-base text-[color:var(--color-ink-soft)]/80 break-all">
                   {log.subject}
                 </p>
+                {log.messageId && <p className="text-xs my-2 font-mono break-all">Message-ID {log.messageId}</p>}
                 {log.error && (
                   <p className="mt-1 text-sm font-bold text-[var(--color-danger)] break-all">
                     {log.error}
